@@ -346,16 +346,22 @@ class TrajectoryEngine {
      * Optimistically registers user prompt so UI feed never flickers or drops the user message
      * during the few milliseconds between sending and wire frame receipt.
      */
-    fun submitUserPrompt(text: String, attachments: List<ChatAttachment> = emptyList(), convId: String = "") {
+    fun submitUserPrompt(
+        text: String,
+        attachments: List<ChatAttachment> = emptyList(),
+        convId: String = "",
+        clientMessageId: String? = null
+    ) {
         if (convId.isNotBlank()) {
             conversationId = convId
         }
         finalizeActiveTurn()
         pendingUserTurn = ChatTurn.User(
-            stepIndex = activeTurnStartStep,
+            stepIndex = totalStepsLength.coerceAtLeast(activeTurnStartStep),
             text = text,
             attachments = attachments,
-            createdAt = System.currentTimeMillis()
+            createdAt = System.currentTimeMillis(),
+            clientMessageId = clientMessageId
         )
         _turns.value = getTurns()
     }
@@ -519,7 +525,10 @@ class TrajectoryEngine {
         isRunning = daemonRunning
 
         if (daemonIdle && effectiveSteps.isNotEmpty()) {
-            pendingUserTurn = null
+            val p = pendingUserTurn
+            if (p == null || p.clientMessageId.isNullOrBlank() || hasSeenClientTag(CLIENT_MSG_TAG_PREFIX + p.clientMessageId)) {
+                pendingUserTurn = null
+            }
         }
 
         val hasPendingInteraction = activeStepsMap.any { (stepIdx, step) ->
@@ -621,8 +630,12 @@ class TrajectoryEngine {
             }
         }
 
-        if (!hasUserInputStep && savedPending != null) {
-            pendingUserTurn = savedPending
+        if (savedPending != null) {
+            val pendingId = savedPending.clientMessageId
+            val alreadyInSnapshot = !pendingId.isNullOrBlank() && hasSeenClientTag(CLIENT_MSG_TAG_PREFIX + pendingId)
+            if (!hasUserInputStep || (!pendingId.isNullOrBlank() && !alreadyInSnapshot)) {
+                pendingUserTurn = savedPending.copy(stepIndex = maxOf(savedPending.stepIndex, steps.size))
+            }
         }
 
         val hasActiveWork = cascadeRunning || currentTurnBlocks.any {
@@ -657,9 +670,21 @@ class TrajectoryEngine {
 
             if (step.type == CortexStepType.CORTEX_STEP_TYPE_USER_INPUT || step.user_input != null) {
                 finalizeActiveTurn()
-                pendingUserTurn = null
 
                 val userTurn = userTurnOf(step, stepIndex)
+                val pending = pendingUserTurn
+                val matchesPending = pending != null && (
+                    (!pending.clientMessageId.isNullOrBlank() && pending.clientMessageId == userTurn.clientMessageId) ||
+                    (pending.clientMessageId.isNullOrBlank() && !userTurn.viaVoice)
+                )
+                if (matchesPending) {
+                    pendingUserTurn = null
+                } else if (pending != null && pending.stepIndex <= stepIndex) {
+                    // Another user turn (e.g. a voice_turn) arrived before this pending prompt reached the daemon:
+                    // shift the pending stepIndex forward so it never collides with completedTurns.
+                    pendingUserTurn = pending.copy(stepIndex = maxOf(stepIndex + 1, totalLength))
+                }
+
                 val existingIdx = completedTurns.indexOfFirst { it is ChatTurn.User && it.stepIndex == stepIndex }
                 if (existingIdx >= 0) {
                     completedTurns[existingIdx] = userTurn
@@ -884,31 +909,41 @@ class TrajectoryEngine {
     }
 
     private fun buildTurns(): List<ChatTurn> {
-        val baseTurns = if (pendingUserTurn != null && completedTurns.none { it is ChatTurn.User && it.stepIndex == pendingUserTurn!!.stepIndex }) {
-            completedTurns + pendingUserTurn!!
+        val pending = pendingUserTurn
+        val showPending = pending != null && completedTurns.none { it is ChatTurn.User && it.stepIndex == pending.stepIndex }
+        // If another turn (e.g. a voice_turn or active response) is already running ahead of a waiting typed prompt,
+        // attach activeTurn to completedTurns first and keep pendingUserTurn at the tail.
+        val pendingAfterActive = showPending &&
+            activeTurnStartStep <= pending!!.stepIndex &&
+            (activeStepsMap.isNotEmpty() || (isRunning && completedTurns.lastOrNull() is ChatTurn.User))
+        val baseTurns = if (showPending && !pendingAfterActive) {
+            completedTurns + pending!!
         } else {
             completedTurns.toList()
         }
 
-        val nextAssistantStartStep = if (pendingUserTurn != null) activeTurnStartStep + 1 else activeTurnStartStep
+        val nextAssistantStartStep = if (showPending && !pendingAfterActive) activeTurnStartStep + 1 else activeTurnStartStep
         val turnId = "${conversationId}_$nextAssistantStartStep"
         val existingAssistantIdx = baseTurns.indexOfLast { it is ChatTurn.Assistant && it.turnId == turnId }
 
         if (activeStepsMap.isEmpty()) {
-            if ((isRunning || pendingUserTurn != null) && !isWaitingInteraction) {
+            val activeList = if ((isRunning || showPending) && !isWaitingInteraction) {
                 if (existingAssistantIdx >= 0) {
                     val existingTurn = baseTurns[existingAssistantIdx] as ChatTurn.Assistant
                     val updatedTurn = existingTurn.copy(isStreaming = true)
-                    return baseTurns.toMutableList().apply { set(existingAssistantIdx, updatedTurn) }
+                    baseTurns.toMutableList().apply { set(existingAssistantIdx, updatedTurn) }
+                } else {
+                    val activeTurn = ChatTurn.Assistant(
+                        turnId = turnId,
+                        blocks = emptyList(),
+                        isStreaming = true
+                    )
+                    baseTurns + activeTurn
                 }
-                val activeTurn = ChatTurn.Assistant(
-                    turnId = turnId,
-                    blocks = emptyList(),
-                    isStreaming = true
-                )
-                return baseTurns + activeTurn
+            } else {
+                baseTurns
             }
-            return baseTurns
+            return if (pendingAfterActive) activeList + pending!! else activeList
         }
 
         val activeBlocks = mutableListOf<TurnBlock>()
@@ -961,7 +996,7 @@ class TrajectoryEngine {
         }
 
         val activeTokenUsage = computeTokenUsage(activeStepsMap.values)
-        return if (finalBlocks.isNotEmpty() || (isRunning && !isWaitingInteraction)) {
+        val turns = if (finalBlocks.isNotEmpty() || (isRunning && !isWaitingInteraction)) {
             val activeTurn = ChatTurn.Assistant(
                 turnId = turnId,
                 blocks = finalBlocks,
@@ -979,6 +1014,7 @@ class TrajectoryEngine {
         } else {
             baseTurns
         }
+        return if (pendingAfterActive) turns + pending!! else turns
     }
 
     /**

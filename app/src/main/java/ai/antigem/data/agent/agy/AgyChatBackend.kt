@@ -625,8 +625,10 @@ class AgyChatBackend(
     // Conversation running & background states derived from the sidebar summary stream (_conversations) and the
     // open chat's live stream (StreamAgentStateUpdates). Both use the hub rule (`status == RUNNING`) for running,
     // and `!fullyIdle` / `hasActivity` for background work. Without a stream frame yet, the summary decides.
+    data class CallChatStatus(val working: Boolean = false, val waitingForUser: Boolean = false)
     private data class StreamRunState(val conversationId: String, val loopRunning: Boolean, val fullyIdle: Boolean)
     private val _streamRun = MutableStateFlow<StreamRunState?>(null)
+    private val _streamWaiting = MutableStateFlow<String?>(null)
 
     private var quotaAfterRunJob: Job? = null
 
@@ -692,6 +694,26 @@ class AgyChatBackend(
             (streamBusy || conv.isRunning || conv.notFullyIdle || conv.hasActivity || activeInst != null)
     }.distinctUntilChanged()
     .stateIn(backendScope, SharingStarted.Eagerly, false)
+
+    fun callChatStatus(conversationIdFlow: kotlinx.coroutines.flow.Flow<String?>): kotlinx.coroutines.flow.Flow<CallChatStatus> = combine(
+        conversationIdFlow.distinctUntilChanged(),
+        systemConnectionState,
+        _conversations,
+        combine(_streamRun, _optimisticSend, ::Pair),
+        combine(_streamWaiting, pendingApprovals) { waitId, approvals -> waitId to approvals.isNotEmpty() }
+    ) { convId, conn, convList, (stream, optimistic), (streamWaitId, hasApprovals) ->
+        val id = convId?.takeIf { it.isNotBlank() } ?: return@combine CallChatStatus()
+        if (!conn.isHubOnline) return@combine CallChatStatus()
+        val isActiveStream = activeStreamConversationId == id
+        val waiting = isActiveStream && (streamWaitId == id || hasApprovals)
+        val convRunning = convList.find { it.id == id }?.isRunning == true
+        val running = if (optimistic?.conversationId == id) {
+            true
+        } else {
+            stream?.takeIf { it.conversationId == id }?.loopRunning ?: convRunning
+        }
+        CallChatStatus(working = running && !waiting, waitingForUser = waiting)
+    }.distinctUntilChanged()
 
     // ---- queued messages (sent while the agent was working; the daemon delivers them when it is done)
     private val _queuedMessages = MutableStateFlow<List<ai.antigem.domain.model.QueuedMessage>>(emptyList())
@@ -857,6 +879,9 @@ class AgyChatBackend(
                         title = newTitle,
                         summary = activeInList.summary ?: curr.summary
                     )
+                    if (newTitle != "New Chat" && ai.antigem.data.voice.AgyVoiceCall.state.value.let { it.active && it.conversationId == curr.id }) {
+                        ai.antigem.data.voice.AgyVoiceCall.retitle(newTitle)
+                    }
                 }
             }
         }
@@ -1099,6 +1124,9 @@ class AgyChatBackend(
                                         notFullyIdle = activeInMap.notFullyIdle,
                                         hasActivity = activeInMap.hasActivity
                                     )
+                                    if (newTitle != curr.title && newTitle != "New Chat" && ai.antigem.data.voice.AgyVoiceCall.state.value.let { it.active && it.conversationId == curr.id }) {
+                                        ai.antigem.data.voice.AgyVoiceCall.retitle(newTitle)
+                                    }
                                 }
                             }
                         }
@@ -1149,10 +1177,21 @@ class AgyChatBackend(
     /**
      * Retries all connections: both sidebar conversation list and active chat stream
      */
+    private fun isDaemonChat(conv: Conversation?): Boolean {
+        if (conv == null) return false
+        val callOnConv = ai.antigem.data.voice.AgyVoiceCall.state.value.let {
+            it.active && it.conversationId == conv.id
+        }
+        return knownDaemonCascadeIds.contains(conv.id) ||
+            _conversations.value.any { it.id == conv.id } ||
+            (_currentConversation.value?.id == conv.id && _messages.value.isNotEmpty()) ||
+            callOnConv
+    }
+
     override fun retryConnections() {
         _conversationError.value = null
         val conv = _currentConversation.value
-        val isExistingConv = conv != null && conv.title != "New Chat" && _conversations.value.any { it.id == conv.id }
+        val isExistingConv = isDaemonChat(conv)
         if (_messages.value.isEmpty() && isExistingConv) {
             _isLoadingConversation.value = true
         }
@@ -1178,7 +1217,7 @@ class AgyChatBackend(
         android.util.Log.d("ChatViewModel", "App foregrounded: inspecting RPC streams...")
         backendScope.launch {
             val conv = _currentConversation.value
-            val isExistingConv = conv != null && conv.title != "New Chat" && _conversations.value.any { it.id == conv.id }
+            val isExistingConv = isDaemonChat(conv)
             val isSyncActive = syncJob?.isActive == true
             val isStreamActive = persistentStreamJob?.isActive == true
 
@@ -1237,6 +1276,7 @@ class AgyChatBackend(
         _bridgeStatusMessage.value = null
         clearOptimisticSend()
         _streamRun.value = null
+        _streamWaiting.value = null
         _queuedMessages.value = emptyList()
         // a new chat starts on the model the user last picked, not on the one an opened chat showed
         _availableModels.value.firstOrNull { it.id == pickedModelId || it.key == pickedModelId }
@@ -1294,6 +1334,7 @@ class AgyChatBackend(
         _isLoadingConversation.value = true
         clearOptimisticSend()
         _streamRun.value = null
+        _streamWaiting.value = null
         _queuedMessages.value = emptyList()
 
         backendScope.launch {
@@ -1376,7 +1417,10 @@ class AgyChatBackend(
         if (_currentConversation.value?.let { it.id == conversationId && it.agent != AgentKind.AGY } == true) return
 
         // Brand new unsaved conversation: do not fetch trajectory from backend
-        val isNewUnsaved = (_currentConversation.value?.id == conversationId && _currentConversation.value?.title == "New Chat" && _messages.value.isEmpty()) && !_conversations.value.any { it.id == conversationId }
+        val isNewUnsaved = (_currentConversation.value?.id == conversationId && _currentConversation.value?.title == "New Chat" && _messages.value.isEmpty()) &&
+            !_conversations.value.any { it.id == conversationId } &&
+            !knownDaemonCascadeIds.contains(conversationId) &&
+            !ai.antigem.data.voice.AgyVoiceCall.state.value.let { it.active && it.conversationId == conversationId }
         if (isNewUnsaved) {
             Log.d("CHAT_OPEN_DEBUG", "🌊 [ChatViewModel.startPersistentStream] Skipped: $conversationId is a brand new unsaved chat")
             _isLoadingConversation.value = false
@@ -1402,6 +1446,8 @@ class AgyChatBackend(
         persistentStreamJob = backendScope.launch(Dispatchers.IO) {
             val hubUrl = AuthPreferences.currentHubUrl
             var isFirstChunk = true
+            var reconnectAttempts = 0
+            val maxReconnectAttempts = 5
             val lastFrameAtMs = java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime())
             var lastRehydrateAtMs = 0L
 
@@ -1413,30 +1459,33 @@ class AgyChatBackend(
 
             Log.d("CHAT_OPEN_DEBUG", "🌊 [ChatViewModel.startPersistentStream] Starting loop for $conversationId on $hubUrl")
 
-            while (activeStreamConversationId == conversationId) {
-                var rehydrateRequested = false
-                var streamFailure: Exception? = null
-                try {
-                    kotlinx.coroutines.coroutineScope {
-                        val collectJob = launch {
-                            try {
-                                agyHubClient.streamAgentStateUpdates(conversationId, hubUrl).collect { resp ->
-                                    if (activeStreamConversationId != conversationId) {
-                                        Log.d("CHAT_OPEN_DEBUG", "🌊 [ChatViewModel Stream] Dropping frame for inactive conversation (active=$activeStreamConversationId vs frame=$conversationId)")
-                                        return@collect
-                                    }
+            try {
+                while (activeStreamConversationId == conversationId) {
+                    var rehydrateRequested = false
+                    var streamFailure: Exception? = null
+                    try {
+                        kotlinx.coroutines.coroutineScope {
+                            val collectJob = launch {
+                                try {
+                                    agyHubClient.streamAgentStateUpdates(conversationId, hubUrl).collect { resp ->
+                                        if (activeStreamConversationId != conversationId) {
+                                            Log.d("CHAT_OPEN_DEBUG", "🌊 [ChatViewModel Stream] Dropping frame for inactive conversation (active=$activeStreamConversationId vs frame=$conversationId)")
+                                            return@collect
+                                        }
 
-                                    lastFrameAtMs.set(android.os.SystemClock.elapsedRealtime())
+                                        lastFrameAtMs.set(android.os.SystemClock.elapsedRealtime())
+                                        reconnectAttempts = 0
 
-                                    val update = resp.update
-                                    val historyChunk = isFirstChunk
-                                    isFirstChunk = false
-                                    val (msgs, msgsVersion) = engineLock.withLock {
-                                        // the chat may have been left while this frame waited: not this engine's any more
-                                        if (activeStreamConversationId != conversationId) return@withLock null
-                                        if (update != null) trajectoryEngine.ingestAgentStateUpdate(update)
-                                        trajectoryEngine.toChatMessages(conversationId) to messagesVersion.incrementAndGet()
-                                    } ?: return@collect
+                                        val update = resp.update
+                                        val historyChunk = isFirstChunk
+                                        isFirstChunk = false
+                                        val (msgs, msgsVersion) = engineLock.withLock {
+                                            // the chat may have been left while this frame waited: not this engine's any more
+                                            if (activeStreamConversationId != conversationId) return@withLock null
+                                            if (update != null) trajectoryEngine.ingestAgentStateUpdate(update)
+                                            totalStepsCount = trajectoryEngine.totalStepsLength
+                                            trajectoryEngine.toChatMessages(conversationId) to messagesVersion.incrementAndGet()
+                                        } ?: return@collect
                                     trajectoryEngine.contextUsage?.let { u ->
                                         if (_contextUsage.value?.let { it.conversationId == conversationId && it.usage == u } != true) {
                                             _contextUsage.value = ContextUsage(conversationId, u)
@@ -1464,6 +1513,7 @@ class AgyChatBackend(
                                         val isWaiting = trajectoryEngine.isWaitingInteraction
                                         _isStreaming.value = isRunning && !isWaiting
                                         _streamRun.value = StreamRunState(conversationId, isRunning, trajectoryEngine.fullyIdle)
+                                        _streamWaiting.value = if (isWaiting) conversationId else null
                                         _optimisticSend.value?.let { o ->
                                             // the sent message started (loop running) or already finished (its step is there)
                                             if (o.conversationId == conversationId && (isRunning || trajectoryEngine.hasSeenClientTag(o.tag))) {
@@ -1523,9 +1573,25 @@ class AgyChatBackend(
                     }
                     streamFailure?.let { throw it }
 
+                    val hasActiveVoiceCall = ai.antigem.data.voice.AgyVoiceCall.state.value.let {
+                        it.active && it.conversationId == conversationId
+                    }
+                    val isHubOnline = agyBridgeService.hubStatus.value.status == "online"
+                    if (activeStreamConversationId == conversationId &&
+                        isHubOnline &&
+                        (!isFirstChunk || hasActiveVoiceCall) &&
+                        reconnectAttempts < maxReconnectAttempts
+                    ) {
+                        reconnectAttempts++
+                        val backoffMs = (1_000L shl (reconnectAttempts - 1)).coerceAtMost(8_000L)
+                        Log.w("CHAT_OPEN_DEBUG", "🔄 [ChatViewModel Stream] Stream ended cleanly (isFirstChunk=$isFirstChunk, voiceCall=$hasActiveVoiceCall); retrying ($reconnectAttempts/$maxReconnectAttempts) in ${backoffMs}ms")
+                        delay(backoffMs)
+                        isFirstChunk = true
+                        continue
+                    }
+
                     if (isFirstChunk) {
                         if (activeStreamConversationId != conversationId) break
-                        val isHubOnline = agyBridgeService.hubStatus.value.status == "online"
                         Log.w("CHAT_OPEN_DEBUG", "⚠️ [ChatViewModel Stream Loop] Stream finished without delivering frames: isFirstChunk=true, isHubOnline=$isHubOnline")
                         withContext(Dispatchers.Main) {
                             _isLoadingConversation.value = false
@@ -1559,6 +1625,15 @@ class AgyChatBackend(
                     if (e is kotlinx.coroutines.CancellationException) {
                         break
                     }
+                    val isHubOnline = agyBridgeService.hubStatus.value.status == "online"
+                    if (activeStreamConversationId == conversationId && isHubOnline && reconnectAttempts < maxReconnectAttempts) {
+                        reconnectAttempts++
+                        val backoffMs = (1_000L shl (reconnectAttempts - 1)).coerceAtMost(8_000L)
+                        Log.w("CHAT_OPEN_DEBUG", "🔄 [ChatViewModel Stream] Transient stream error ($conversationId): ${e.message}; retrying ($reconnectAttempts/$maxReconnectAttempts) in ${backoffMs}ms")
+                        delay(backoffMs)
+                        isFirstChunk = true
+                        continue
+                    }
                     Log.e("CHAT_OPEN_DEBUG", "❌ [ChatViewModel Stream Exception] convId=$conversationId: ${e.message}", e)
                     Log.w("ChatViewModel", "Persistent stream error ($conversationId): ${e.message}")
                     val rawErr = e.localizedMessage ?: e.message ?: e.toString()
@@ -1585,8 +1660,11 @@ class AgyChatBackend(
                     break
                 }
             }
-            // no live stream for this chat any more: its sidebar summary decides again
-            _streamRun.compareAndSet(_streamRun.value?.takeIf { it.conversationId == conversationId }, null)
+            } finally {
+                // no live stream for this chat any more: its sidebar summary decides again
+                _streamRun.compareAndSet(_streamRun.value?.takeIf { it.conversationId == conversationId }, null)
+                _streamWaiting.compareAndSet(conversationId, null)
+            }
         }
     }
 
@@ -1653,6 +1731,9 @@ class AgyChatBackend(
     }
 
     override fun deleteConversation(id: String) {
+        if (ai.antigem.data.voice.AgyVoiceCall.state.value.let { it.active && it.conversationId == id }) {
+            ai.antigem.data.voice.AgyVoiceCall.end()
+        }
         backendScope.launch {
             _conversations.value = _conversations.value.filter { it.id != id }
             knownDaemonCascadeIds.remove(id)
@@ -1900,7 +1981,7 @@ class AgyChatBackend(
             updatedList = kotlinx.coroutines.CompletableDeferred(_messages.value)
         } else {
             startOptimisticSend(conv.id, clientTag)
-            updatedList = updateEngineNow(conv.id, prewarm = true) { trajectoryEngine.submitUserPrompt(finalPrompt, currentAtts, conv.id) }
+            updatedList = updateEngineNow(conv.id, prewarm = true) { trajectoryEngine.submitUserPrompt(finalPrompt, currentAtts, conv.id, clientMessageId) }
         }
 
         backendScope.launch {
@@ -2304,7 +2385,10 @@ class AgyChatBackend(
     ) {
         _bridgeStatusMessage.value = null
 
-        val assistantMsgId = if (queued) (currentAssistantMsgId ?: "") else existingAssistantMsgId ?: UUID.randomUUID().toString()
+        val existingStreamingId = if (!queued && existingAssistantMsgId == null) {
+            _messages.value.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT && it.isStreaming }?.id
+        } else null
+        val assistantMsgId = if (queued) (currentAssistantMsgId ?: "") else existingAssistantMsgId ?: existingStreamingId ?: UUID.randomUUID().toString()
         if (!queued) currentAssistantMsgId = assistantMsgId
         val clientTag = clientMessageId?.let { ai.antigem.data.remote.services.AgyChatService.clientMsgTag(it) }
 
@@ -2318,8 +2402,7 @@ class AgyChatBackend(
         if (queued) {
             // nothing to show in the chat yet
         } else if (existingAssistantMsgId == null) {
-            val hasStreamingAssistant = _messages.value.any { it.role == MessageRole.ASSISTANT && it.isStreaming }
-            if (!hasStreamingAssistant) {
+            if (existingStreamingId == null) {
                 val assistantMsg = ChatMessage(
                     id = assistantMsgId,
                     conversationId = conv.id,
@@ -3133,6 +3216,7 @@ class AgyChatBackend(
         _bridgeStatusMessage.value = null
         clearOptimisticSend()
         _streamRun.value = null
+        _streamWaiting.value = null
         _queuedMessages.value = emptyList()
     }
 

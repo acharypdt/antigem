@@ -25,7 +25,6 @@ import ai.antigem.MainActivity
 import ai.antigem.data.voice.AgyVoiceCall
 import ai.antigem.data.voice.AgyVoicePreferences
 import ai.antigem.data.voice.VoiceCallLauncher
-import ai.antigem.domain.model.Conversation
 import ai.antigem.ui.chat.ChatViewModelHolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,8 +76,7 @@ object AgyVoiceBubble : LifecycleOwner, SavedStateRegistryOwner {
     private var hiddenByUser = false
     private var openNext = false
 
-    private val notRunning = MutableStateFlow(false)
-    private val noChat = MutableStateFlow<Conversation?>(null)
+    private val noCallStatus = MutableStateFlow(ai.antigem.data.agent.agy.AgyChatBackend.CallChatStatus())
 
     /** Starts following calls (once per process; the call service calls it when a call starts). Main thread. */
     fun attach(context: Context) {
@@ -173,18 +171,18 @@ object AgyVoiceBubble : LifecycleOwner, SavedStateRegistryOwner {
             setContent {
                 val open by expanded.collectAsState()
                 val vm = remember { ChatViewModelHolder.peek() }
-                val running by (vm?.isCurrentChatActivelyRunning ?: notRunning).collectAsState()
-                val chat by (vm?.currentConversation ?: noChat).collectAsState()
-                val st by AgyVoiceCall.state.collectAsState()
+                val callStatus by (vm?.voiceCallChatStatus ?: noCallStatus).collectAsState()
                 if (open) {
                     AgyVoiceFloatingPanel(
-                        agentWorking = running && chat?.id == st.conversationId,
+                        agentWorking = callStatus.working,
+                        agentWaiting = callStatus.waitingForUser,
+                        onOpenChat = { openApp(openChatInApp = true) },
                         onMinimize = { setExpanded(false) },
                         onHide = {
                             hiddenByUser = true
                             scope.launch { hide() }
                         },
-                        onOpenApp = { openApp() },
+                        onOpenApp = { openApp(openChatInApp = callStatus.waitingForUser) },
                         onRetry = {
                             openPanelForNextCall()
                             AgyVoiceCall.retry(a)
@@ -251,11 +249,22 @@ object AgyVoiceBubble : LifecycleOwner, SavedStateRegistryOwner {
         runCatching { wm?.updateViewLayout(v, p) }
     }
 
-    /** "Open" in the panel: the app shows the call; leaving it again shows the circle. */
-    private fun openApp() {
+    /** "Open" in the panel: the app shows the call (or its chat if waiting for approval); leaving it again shows the circle. */
+    private fun openApp(openChatInApp: Boolean = false) {
         val a = app ?: return
         setExpanded(false)
-        AgyVoiceCall.setMinimized(false)
+        val cid = AgyVoiceCall.state.value.conversationId?.takeIf { it.isNotBlank() }
+        if (openChatInApp && cid != null) {
+            ChatViewModelHolder.peek()?.let { vm ->
+                if (vm.currentConversation.value?.id != cid) {
+                    vm.selectConversation(cid, ai.antigem.domain.model.AgentKind.AGY)
+                }
+                vm.requestViewMode("CHAT")
+            }
+            AgyVoiceCall.setMinimized(true)
+        } else {
+            AgyVoiceCall.setMinimized(false)
+        }
         val intent = Intent(a, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         runCatching { a.startActivity(intent) }.onFailure { Log.w(TAG, "open app: ${it.message}") }

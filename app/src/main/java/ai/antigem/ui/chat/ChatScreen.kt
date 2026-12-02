@@ -679,9 +679,11 @@ fun ChatScreen(
 
     // Antigravity voice call (a live spoken call with the agent about the chat on screen)
     val voiceCall by ai.antigem.data.voice.AgyVoiceCall.state.collectAsState()
+    val voiceCallChatStatus by viewModel.voiceCallChatStatus.collectAsState()
     val agyPickedModel by viewModel.agyBackend.selectedModelId.collectAsState()
     val beginVoiceCall: () -> Unit = {
-        val title = currentConv?.title?.takeIf { it.isNotBlank() && it != "New Chat" } ?: L.chat.screen.voiceChat
+        val activeConv = viewModel.currentConversation.value
+        val title = activeConv?.title?.takeIf { it.isNotBlank() && it != "New Chat" } ?: L.chat.screen.voiceChat
         ai.antigem.data.voice.AgyVoiceCall.start(context, title) { viewModel.agyBackend.prepareVoiceCall() }
     }
     val voiceCallPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -700,13 +702,21 @@ fun ChatScreen(
     var showVoicePicker by remember { mutableStateOf(false) }
     val onStartVoiceCall: () -> Unit = {
         ai.antigem.data.voice.AgyVoicePreferences.init(context)
+        val activeConv = viewModel.currentConversation.value
         when {
-            voiceCall.active -> ai.antigem.data.voice.AgyVoiceCall.setMinimized(false)
+            voiceCall.active -> {
+                voiceCall.conversationId?.takeIf { it.isNotBlank() }?.let { callCid ->
+                    if (callCid != activeConv?.id) {
+                        viewModel.selectConversation(callCid, ai.antigem.domain.model.AgentKind.AGY)
+                    }
+                }
+                ai.antigem.data.voice.AgyVoiceCall.setMinimized(false)
+            }
             !systemConnectionState.canSend -> ai.antigem.ui.components.AppToastHelper.showToast(
                 L.chat.screen.startTheServerToCallAntigravity, ai.antigem.ui.components.ChatToastType.ERROR
             )
             // agy refuses voice calls for cloud chats (its /voice/ws answers 404 for them)
-            currentConv?.cloudProjectId != null -> ai.antigem.ui.components.AppToastHelper.showToast(
+            activeConv?.cloudProjectId != null -> ai.antigem.ui.components.AppToastHelper.showToast(
                 ai.antigem.data.voice.AgyVoiceCall.CLOUD_CHAT_NO_VOICE, ai.antigem.ui.components.ChatToastType.INFO
             )
             !ai.antigem.data.voice.AgyVoicePreferences.picked.value -> showVoicePicker = true
@@ -753,8 +763,10 @@ fun ChatScreen(
         }
     }
     // the model picked for the chat changed during the call: the agent plans with it from now on
-    LaunchedEffect(agyPickedModel, voiceCall.inCall) {
-        if (voiceCall.inCall) ai.antigem.data.voice.AgyVoiceCall.setPlanModel(viewModel.agyBackend.planModelNumber())
+    LaunchedEffect(agyPickedModel, voiceCall.inCall, voiceCall.conversationId, isAgyChat, currentConv?.id) {
+        if (voiceCall.inCall && isAgyChat && currentConv?.id == voiceCall.conversationId) {
+            ai.antigem.data.voice.AgyVoiceCall.setPlanModel(viewModel.agyBackend.planModelNumber())
+        }
     }
 
     val pendingApprovals by viewModel.pendingApprovals.collectAsState()
@@ -1198,10 +1210,10 @@ fun ChatScreen(
     LaunchedEffect(currentConv?.id, isAgyChat) {
         if (isAgyChat) currentConv?.id?.let { ai.antigem.data.voice.AgyVoiceChats.refresh(it) }
     }
-    val voiceCallItems = remember(agyVoiceChats, currentConv?.id, isAgyChat, voiceCall.active, voiceCall.conversationId, voiceCall.startedAtWall) {
+    val voiceCallItems = remember(agyVoiceChats, currentConv?.id, isAgyChat, voiceCall.inCall, voiceCall.conversationId, voiceCall.startedAtWall) {
         val id = currentConv?.id
         if (!isAgyChat || id == null) emptyList() else {
-            val live = voiceCall.active && voiceCall.conversationId == id && voiceCall.startedAtWall > 0
+            val live = voiceCall.inCall && voiceCall.conversationId == id && voiceCall.startedAtWall > 0
             buildList {
                 agyVoiceChats[id].orEmpty().forEach { r ->
                     val start = r.startedAtMs ?: return@forEach
@@ -3459,7 +3471,8 @@ fun ChatScreen(
 
                     // a minimized Antigravity voice call
                     ai.antigem.ui.voice.AgyVoiceCallPill(
-                        agentWorking = isActivelyRunning && currentConv?.id == voiceCall.conversationId
+                        agentWorking = voiceCallChatStatus.working,
+                        agentWaiting = voiceCallChatStatus.waitingForUser
                     )
 
                     // an Antigravity cloud chat: its project, web preview, run a command, the chat on the web
@@ -3648,7 +3661,17 @@ fun ChatScreen(
 
     // the Antigravity voice call screen (Back minimizes it to the pill above the message box)
     ai.antigem.ui.voice.AgyVoiceCallScreen(
-        agentWorking = isActivelyRunning && currentConv?.id == voiceCall.conversationId,
+        agentWorking = voiceCallChatStatus.working,
+        agentWaiting = voiceCallChatStatus.waitingForUser,
+        onOpenChat = {
+            voiceCall.conversationId?.takeIf { it.isNotBlank() }?.let { cid ->
+                if (viewModel.currentConversation.value?.id != cid) {
+                    viewModel.selectConversation(cid, ai.antigem.domain.model.AgentKind.AGY)
+                }
+            }
+            viewModel.requestViewMode("CHAT")
+            ai.antigem.data.voice.AgyVoiceCall.setMinimized(true)
+        },
         onOpenAgySettings = {
             requestedSettingsSection = ai.antigem.ui.settings.SettingsSection.AGY_CLI
             showSettingsDialog = true

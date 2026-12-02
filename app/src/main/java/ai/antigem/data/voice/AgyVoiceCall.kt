@@ -519,11 +519,15 @@ object AgyVoiceCall {
 
     private fun onStatus(s: Session, st: VoiceServerMessage.SessionStatus) {
         st.cascade_id.takeIf { it.isNotBlank() && it != s.conversationId }?.let { id ->
+            val prevId = s.conversationId
             s.conversationId = id
             _state.update { it.copy(conversationId = id) }
             _conversationMoved.tryEmit(id)
             AgyVoicePreferences.rememberCallChat(AuthPreferences.currentHubUrl, id)
             note(s, L.voice.agyVoiceCall.theVoiceAgentMovedTheCall)
+            if (prevId.isNotBlank()) {
+                scope.launch { kotlinx.coroutines.delay(1500); AgyVoiceChats.refresh(prevId) }
+            }
         }
         note(s, L.voice.agyVoiceCall.voiceAgentState(when (st.state) {
             LinkState.STARTING -> L.voice.agyVoiceCall.starting
@@ -656,6 +660,10 @@ object AgyVoiceCall {
                 .getOrElse { listOf("Hub diagnostics failed: ${it.javaClass.simpleName}: ${it.message}") }
             Log.e(TAG, "voice call failure, hub side:\n" + more.joinToString("\n"))
             _state.update { it.copy(log = (it.log + more).takeLast(LOG_MAX)) }
+        }
+        val cid = s.conversationId
+        if (cid.isNotBlank()) {
+            scope.launch { kotlinx.coroutines.delay(1500); AgyVoiceChats.refresh(cid) }
         }
         s.endRequested = true
         runCatching { s.ws?.close(1000, null) }
