@@ -150,7 +150,7 @@ private fun rememberCallClock(connectedAt: Long): String? {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) else "%02d:%02d".format(s / 60, s % 60)
 }
 
-private fun statusLine(st: AgyVoiceCall.State, agentWorking: Boolean): String = when (st.phase) {
+private fun statusLine(st: AgyVoiceCall.State, agentWorking: Boolean, agentWaiting: Boolean = false): String = when (st.phase) {
     Phase.CONNECTING -> st.statusText.ifBlank { L.common.connecting }
     Phase.RECONNECTING -> if (st.statusText.startsWith("Switching")) st.statusText
         else if (st.maxAttempts > 0) L.voice.agyVoiceCallUi.reconnectingAttemptMax(st.attempt, st.maxAttempts) else L.voice.agyVoiceCallUi.reconnecting
@@ -161,6 +161,7 @@ private fun statusLine(st: AgyVoiceCall.State, agentWorking: Boolean): String = 
         st.muted -> L.voice.agyVoiceCallUi.youreMuted
         st.agentSpeaking -> L.voice.agyVoiceCallUi.voiceIsSpeakingTalkToInterrupt(st.voice)
         st.userSpeaking -> L.voice.agyVoiceCallUi.listening
+        agentWaiting -> L.chat.chatTalkBackAnnouncer.theAgentNeedsYourApproval
         agentWorking -> L.voice.agyVoiceCallUi.theAgentIsWorkingOnIt
         else -> L.common.listening
     }
@@ -171,19 +172,30 @@ private fun statusLine(st: AgyVoiceCall.State, agentWorking: Boolean): String = 
  * [agentWorking]: the call's chat is running a turn right now.
  */
 @Composable
-fun AgyVoiceCallScreen(agentWorking: Boolean, onOpenAgySettings: () -> Unit) {
+fun AgyVoiceCallScreen(
+    agentWorking: Boolean,
+    agentWaiting: Boolean = false,
+    onOpenChat: (() -> Unit)? = null,
+    onOpenAgySettings: () -> Unit
+) {
     val st by AgyVoiceCall.state.collectAsState()
     if (!st.active || st.minimized) return
     Dialog(
         onDismissRequest = { if (st.phase == Phase.FAILED) AgyVoiceCall.end() else AgyVoiceCall.setMinimized(true) },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)
     ) {
-        CallContent(st, agentWorking, onOpenAgySettings)
+        CallContent(st, agentWorking, agentWaiting, onOpenChat, onOpenAgySettings)
     }
 }
 
 @Composable
-private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgySettings: () -> Unit) {
+private fun CallContent(
+    st: AgyVoiceCall.State,
+    agentWorking: Boolean,
+    agentWaiting: Boolean,
+    onOpenChat: (() -> Unit)?,
+    onOpenAgySettings: () -> Unit
+) {
     val context = LocalContext.current
     val voice = AgyVoicePreferences.voiceOf(st.voice)
     val captionsOn by AgyVoicePreferences.captions.collectAsState()
@@ -252,12 +264,28 @@ private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgy
             // ---- status
             Spacer(Modifier.height(10.dp))
             Text(
-                statusLine(st, agentWorking),
+                statusLine(st, agentWorking, agentWaiting),
                 color = Color.White.copy(alpha = if (st.phase == Phase.LIVE) 0.8f else 0.6f),
                 fontSize = 14.sp, textAlign = TextAlign.Center,
                 // TalkBack says connecting / reconnecting / ended by itself (not the live talk states: they flip with every turn)
                 modifier = Modifier.fillMaxWidth().semantics { if (st.phase != Phase.LIVE) liveRegion = LiveRegionMode.Polite }
             )
+            if (st.phase == Phase.LIVE && agentWaiting && onOpenChat != null) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    onClick = onOpenChat,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.14f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                ) {
+                    Text(
+                        L.jarvis.panel.openChat,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
 
             // ---- orb
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -793,7 +821,7 @@ private fun CallLogPanel(log: List<String>, onClose: () -> Unit) {
 
 /** The call while minimized: a pill above the message box (tap to open the call). */
 @Composable
-fun AgyVoiceCallPill(agentWorking: Boolean, modifier: Modifier = Modifier) {
+fun AgyVoiceCallPill(agentWorking: Boolean, agentWaiting: Boolean = false, modifier: Modifier = Modifier) {
     val st by AgyVoiceCall.state.collectAsState()
     if (!st.active || !st.minimized) return
     val voice = AgyVoicePreferences.voiceOf(st.voice)
@@ -824,7 +852,7 @@ fun AgyVoiceCallPill(agentWorking: Boolean, modifier: Modifier = Modifier) {
                     L.voice.agyVoiceCallUi.voiceCallValue((clock?.let { " · $it" } ?: "")),
                     color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
                 )
-                Text(statusLine(st, agentWorking), color = Color.White.copy(alpha = 0.65f), fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(statusLine(st, agentWorking, agentWaiting), color = Color.White.copy(alpha = 0.65f), fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (st.phase != Phase.FAILED) {
                 IconButton(onClick = { AgyVoiceCall.toggleMute() }) {
@@ -899,6 +927,8 @@ fun AgyVoiceFloatingCircle(
 @Composable
 fun AgyVoiceFloatingPanel(
     agentWorking: Boolean,
+    agentWaiting: Boolean = false,
+    onOpenChat: (() -> Unit)? = null,
     onMinimize: () -> Unit,
     onHide: () -> Unit,
     onOpenApp: () -> Unit,
@@ -971,11 +1001,27 @@ fun AgyVoiceFloatingPanel(
                 }
                 // ---- status
                 Text(
-                    statusLine(st, agentWorking),
+                    statusLine(st, agentWorking, agentWaiting),
                     color = Color.White.copy(alpha = if (st.phase == Phase.LIVE) 0.8f else 0.6f),
                     fontSize = 13.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth().semantics { if (st.phase != Phase.LIVE) liveRegion = LiveRegionMode.Polite }
                 )
+                if (st.phase == Phase.LIVE && agentWaiting && onOpenChat != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        onClick = onOpenChat,
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                        color = Color.White.copy(alpha = 0.14f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                    ) {
+                        Text(
+                            L.jarvis.panel.openChat,
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+                }
                 // ---- orb (smaller when the captions or the failure share the space)
                 BoxWithConstraints(
                     Modifier.fillMaxWidth().weight(if (captionsOn && !failed) 0.42f else 1f),

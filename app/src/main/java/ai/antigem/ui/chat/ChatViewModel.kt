@@ -300,6 +300,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val activeInstances = agyBackend.activeInstances
     /** An Antigravity voice call is on (it keeps the screen on, minimized too). */
     private val voiceCallActive = ai.antigem.data.voice.AgyVoiceCall.state.map { it.active }.distinctUntilChanged()
+
+    /** Status (working / waiting for user approval) of the active voice call's chat, regardless of which chat is open on screen. */
+    val voiceCallChatStatus: StateFlow<ai.antigem.data.agent.agy.AgyChatBackend.CallChatStatus> = agyBackend
+        .callChatStatus(ai.antigem.data.voice.AgyVoiceCall.state.map { if (it.active) it.conversationId else null })
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ai.antigem.data.agent.agy.AgyChatBackend.CallChatStatus())
     /**
      * Keeps the screen on: an Antigravity voice call is on, an Antigravity chat or task is working, a Claude Code chat is working (the one on screen, or
      * any other the session list shows as running), a Jarvis task runs, or Jarvis' keep-screen-on setting asks for it.
