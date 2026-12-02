@@ -253,7 +253,7 @@ object AgyVoiceBubble : LifecycleOwner, SavedStateRegistryOwner {
     private fun openApp(openChatInApp: Boolean = false) {
         val a = app ?: return
         setExpanded(false)
-        val cid = AgyVoiceCall.state.value.conversationId.takeIf { it.isNotBlank() }
+        val cid = AgyVoiceCall.state.value.conversationId?.takeIf { it.isNotBlank() }
         if (openChatInApp && cid != null) {
             ChatViewModelHolder.peek()?.let { vm ->
                 if (vm.currentConversation.value?.id != cid) {

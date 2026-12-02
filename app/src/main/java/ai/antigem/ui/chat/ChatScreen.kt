@@ -705,9 +705,10 @@ fun ChatScreen(
         val activeConv = viewModel.currentConversation.value
         when {
             voiceCall.active -> {
-                val callCid = voiceCall.conversationId
-                if (callCid.isNotBlank() && callCid != activeConv?.id) {
-                    viewModel.selectConversation(callCid, ai.antigem.domain.model.AgentKind.AGY)
+                voiceCall.conversationId?.takeIf { it.isNotBlank() }?.let { callCid ->
+                    if (callCid != activeConv?.id) {
+                        viewModel.selectConversation(callCid, ai.antigem.domain.model.AgentKind.AGY)
+                    }
                 }
                 ai.antigem.data.voice.AgyVoiceCall.setMinimized(false)
             }
@@ -3663,7 +3664,7 @@ fun ChatScreen(
         agentWorking = voiceCallChatStatus.working,
         agentWaiting = voiceCallChatStatus.waitingForUser,
         onOpenChat = {
-            voiceCall.conversationId.takeIf { it.isNotBlank() }?.let { cid ->
+            voiceCall.conversationId?.takeIf { it.isNotBlank() }?.let { cid ->
                 if (viewModel.currentConversation.value?.id != cid) {
                     viewModel.selectConversation(cid, ai.antigem.domain.model.AgentKind.AGY)
                 }
