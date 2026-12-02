@@ -8,13 +8,13 @@
 - **Only do what user has told you to do**: Never touch a single line that user has not told to do, if user said to do Task X then do that nothing else not even add a signle extra space somewhere, if need such things to chagne mroe than user has asked for, alwasy explain user that you want to do this too.
 
 -- "Dont try building release build ever"
--- "Dont try git push pull commit, stash etc ever"
+-- Agents may create a new feature/working branch, make code changes, run git commit / git push on that branch, and open a Pull Request (PR) for that branch (the user will review and merge PRs), but MUST NEVER commit or push directly to main or the default branch (standalone).
 
 -- While running new command for build/etc always check for previous if ther is runnign smae thigns then either kill it then start new or wait for old (Dont run both);
 
 -- Always check running process before exectuing new task run(so that you dont execute same task twice or more times)
 
--- Always explain user every single details that you are going to change to fix or add something(Dont need line by line but still enoough) and dont start editing, alwasy explain to user, and stop there, user will respond back with continue,do it or whatever or ask you more question,arguement
+-- On a feature/working branch, agents may implement requested changes, run compile checks, commit, push, and open a PR without stopping at every step; only explain and ask first for major design decisions or unclear requirements.
 
 - "Dont do gralew install or any install relelated command(Only applies to gemini models)
 
