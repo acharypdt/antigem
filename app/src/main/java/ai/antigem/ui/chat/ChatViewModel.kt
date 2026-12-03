@@ -658,7 +658,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val refs = ai.antigem.data.files.AttachedFiles.refsOf(_attachments.value)
         // an Antigravity cloud chat runs in Google's cloud, where these paths mean nothing: its files go with the
         // message itself (AgyChatBackend.sendMessage), so its text gets no file list
-        val listed = if (currentConversation.value?.isCloud == true) emptyList() else refs
+        val isCloudChat = currentConversation.value?.isCloud == true
+        val listed = if (isCloudChat) emptyList() else refs
+        val needsDirectMediaSend = isCloudChat || _attachments.value.any {
+            !it.reference || !it.base64.isNullOrBlank() || it.isAudio || it.isImage
+        }
         val jarvis = ai.antigem.data.jarvis.JarvisController
         val chatId = currentConversation.value?.id
         // (EGM's commands tell a Jarvis chat to run the reviewers as task chats)
@@ -666,8 +670,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val expanded = if (listed.isEmpty()) typed
             else listOf(typed, ai.antigem.data.files.AttachedFiles.block(listed)).filter { it.isNotBlank() }.joinToString("\n\n")
         // a Jarvis chat on screen: its message carries Jarvis' hidden note (or goes to the voice Jarvis chat as a typed turn)
-        val intercepted = (if (jarvis.isAttached) jarvis.interceptScreenMessage(chatId, expanded) else expanded) ?: return
+        val intercepted = if (jarvis.isAttached) {
+            jarvis.interceptScreenMessage(chatId, expanded, allowDirectMediaSend = needsDirectMediaSend)
+        } else {
+            expanded
+        }
         rememberCopies(chatId, refs)
+        if (intercepted == null) {
+            _attachments.value = emptyList()
+            return
+        }
         // a normal chat (a Jarvis chat carries its own guide instead): the app's global context goes in front
         val normal = intercepted === expanded
         // ...unless the message starts with the agent's own command: then it goes after the command, or waits

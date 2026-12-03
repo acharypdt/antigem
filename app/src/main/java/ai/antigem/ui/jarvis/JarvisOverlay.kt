@@ -80,6 +80,7 @@ import ai.antigem.data.jarvis.JarvisController
 import ai.antigem.data.jarvis.JarvisController.Phase
 import ai.antigem.data.jarvis.JarvisPreferences
 import ai.antigem.data.jarvis.JarvisTasks
+import ai.antigem.data.voice.AgyVoiceCall
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -140,6 +141,8 @@ fun JarvisOverlay() {
     val quiet by JarvisPreferences.quietMode.state.collectAsState()
     // "chat only": no floating button; it shows up only to carry a notice (a Jarvis chat waits for an approval…)
     val voiceOn by JarvisPreferences.voiceAssistant.state.collectAsState()
+    val voiceCall by AgyVoiceCall.state.collectAsState()
+    val callBusy = voiceCall.inCall || voiceCall.phase == AgyVoiceCall.Phase.ENDING
 
     var level by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(phase) {
@@ -155,6 +158,7 @@ fun JarvisOverlay() {
     }
     val onTap: () -> Unit = {
         when {
+            callBusy -> JarvisController.onMicPressed()
             !voiceOn -> JarvisController.clearNotice()
             !JarvisController.hasMic() -> micLauncher.launch(Manifest.permission.RECORD_AUDIO)
             else -> JarvisController.onMicPressed()
@@ -176,8 +180,8 @@ fun JarvisOverlay() {
     }
     val quickOpen by JarvisController.quickSettingsOpen.collectAsState()
 
-    val expanded = phase == Phase.LISTENING || phase == Phase.SPEAKING
-    val showPill = voiceOn && !expanded && showActivity && (phase == Phase.THINKING || steps.isNotEmpty())
+    val expanded = !callBusy && (phase == Phase.LISTENING || phase == Phase.SPEAKING)
+    val showPill = voiceOn && !callBusy && !expanded && showActivity && (phase == Phase.THINKING || steps.isNotEmpty())
     val line = when (phase) {
         Phase.LISTENING -> heard
         Phase.SPEAKING -> said
@@ -192,12 +196,12 @@ fun JarvisOverlay() {
         OrbLayer(
             phase = phase, level = level, expanded = expanded, showPill = showPill, steps = steps, line = line,
             showTranscript = showTranscript, showActivity = showActivity, sendProgress = sendProgress, holding = holding,
-            auto = autoNow, quiet = quiet, notice = notice, orbSize = if (voiceOn) orbSize else "hidden", activeTasks = activeTasks,
+            auto = autoNow, quiet = quiet, notice = notice, orbSize = if (voiceOn && !callBusy) orbSize else "hidden", activeTasks = activeTasks,
             attention = attention, tasks = tasks, onTap = onTap, onNoticeAction = onNoticeAction
         )
     }
-    if (panelOpen && voiceOn) JarvisPanel(onTalk = onTap, onNoticeAction = onNoticeAction)
-    if (quickOpen && voiceOn) JarvisQuickSettings(onClose = { JarvisController.quickSettingsOpen.value = false })
+    if (panelOpen && voiceOn && !callBusy) JarvisPanel(onTalk = onTap, onNoticeAction = onNoticeAction)
+    if (quickOpen && voiceOn && !callBusy) JarvisQuickSettings(onClose = { JarvisController.quickSettingsOpen.value = false })
 }
 
 // ------------------------------------------------------------------------------------------------ orb + card layer
