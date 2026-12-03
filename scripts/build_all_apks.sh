@@ -4,8 +4,9 @@ set -euo pipefail
 # -----------------------------------------------------------------------------
 # AntiGem APK Build & Output Packager
 # Builds the app (ai.antigem). --x86_64 builds the x86_64 APK instead of the arm64 one (gradle -Pabi=x86_64);
-# --chroot builds the arm64 APK with the Ubuntu chroot's Linux bridge (gradle -Pchroot=true). The normal arm64 release
-# leaves that bridge out; the x86_64 APK always has it. Debug builds have it unless gradle -Pchroot=false.
+# --chroot builds the arm64 APK with the Ubuntu chroot's Linux bridge (gradle -Pchroot=true); --no-chroot leaves it out
+# (gradle -Pchroot=false, the normal debug build without the chroot page's bridge). The normal arm64 release leaves that
+# bridge out; the x86_64 APK always has it. Debug builds have it unless gradle -Pchroot=false.
 # -----------------------------------------------------------------------------
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,6 +21,7 @@ for arg in "$@"; do
         --release|-r) MODE="release" ;;
         --x86_64) ABI="x86_64" ;;
         --chroot) CHROOT="true" ;;
+        --no-chroot) CHROOT="false" ;;
     esac
 done
 # file names: the arm64 build has none of these suffixes (the in-app updater asks for the name of its own build)
@@ -35,6 +37,8 @@ elif [[ "${CHROOT}" == "true" ]]; then
     SUFFIX="-chroot"
     ARCHIVE="antiGem-chroot"
     GRADLE_ARGS+=(-Pchroot=true)
+elif [[ "${CHROOT}" == "false" ]]; then
+    GRADLE_ARGS+=(-Pchroot=false)
 fi
 
 echo "================================================================="

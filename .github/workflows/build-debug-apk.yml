@@ -1,16 +1,7 @@
-name: Build Debug APK
+name: Build Debug APKs
 
 on:
   workflow_dispatch:
-    inputs:
-      abi:
-        description: 'Target ABI (arm64 or x86_64)'
-        required: false
-        default: 'arm64'
-        type: choice
-        options:
-          - arm64
-          - x86_64
   push:
     branches-ignore:
       - standalone
@@ -58,19 +49,25 @@ jobs:
             yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Build Debug APK
+      # All three debug kinds, the same set the release workflow publishes:
+      #  - normal arm64, without the Ubuntu chroot's Linux bridge (-Pchroot=false; debug otherwise includes it)
+      #  - arm64 with that bridge (-Pchroot=true)
+      #  - x86_64, which always carries the bridge
+      - name: Build normal arm64 Debug APK
         run: |
           chmod +x gradlew scripts/build_all_apks.sh
-          if [ "${{ inputs.abi }}" = "x86_64" ]; then
-            ./scripts/build_all_apks.sh --x86_64
-          else
-            ./scripts/build_all_apks.sh
-          fi
+          ./scripts/build_all_apks.sh --no-chroot
 
-      - name: Upload APK to GitHub Actions Artifacts
+      - name: Build arm64 chroot Debug APK
+        run: ./scripts/build_all_apks.sh --chroot
+
+      - name: Build x86_64 Debug APK
+        run: ./scripts/build_all_apks.sh --x86_64
+
+      - name: Upload APKs to GitHub Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: AntiGem-debug-${{ inputs.abi || 'arm64' }}-${{ github.run_number }}
+          name: AntiGem-debug-all-${{ github.run_number }}
           path: output/*.apk
           if-no-files-found: error
           retention-days: 30
