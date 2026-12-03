@@ -2088,6 +2088,7 @@
     "components.chatInputBar.recordAndTranscribe": "Record and transcribe",
     "components.chatInputBar.recordVoiceNote": "Record voice note",
     "components.chatInputBar.replyToValue": "Reply to {value}...",
+    "components.chatInputBar.finishVoiceCallFirst": "End the voice call first to use the microphone.",
     "components.chatInputBar.gemini": "Gemini",
     "components.chatTelemetry.chatTelemetryTokens": "Chat Telemetry & Tokens",
     "components.chatTelemetry.inputTokens": "Input Tokens",
@@ -3808,6 +3809,7 @@
     "jarvis.controller.theModelImSetToModel": "The model I'm set to, {model}, is not available in OpenCode anymore. Pick another one in Settings, Jarvis, Agent.",
     "jarvis.controller.codexIsNotAvailableStateCheck": "Codex is not available: {state}. Check Settings, Codex.",
     "jarvis.controller.theModelImSetToModel2": "The model I'm set to, {model}, is not available in Codex anymore. Pick another one in Settings, Jarvis, Agent.",
+    "jarvis.controller.finishVoiceCallFirst": "End the voice call first.",
     "jarvis.events.jarvisIsSetToChatOnly": "Jarvis is set to chat only (Settings → Jarvis → Floating button & voice)",
     "jarvis.events.noVoiceAgentIsSetSettings": "no voice agent is set (Settings → Jarvis → Voice agent)",
     "jarvis.events.countUpdatesForTheVoiceJarvis": {

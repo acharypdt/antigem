@@ -136,6 +136,7 @@ object JarvisVoice {
         runCatching { player?.stop() }
         _speaking.value = false
         stopPulse()
+        if (inited) abandonFocus()
     }
 
     private fun clean(text: String): String = text

@@ -87,6 +87,8 @@ import ai.antigem.domain.model.ChatAttachment
 import ai.antigem.domain.model.ModelFamily
 import ai.antigem.domain.model.ModelQuota
 import ai.antigem.domain.model.ThinkingPreference
+import ai.antigem.data.jarvis.JarvisController
+import ai.antigem.data.voice.AgyVoiceCall
 import ai.antigem.theme.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -246,6 +248,21 @@ fun ChatInputBar(
     val keyboardController = LocalSoftwareKeyboardController.current
     val coroutineScope = rememberCoroutineScope()
     val isDark = isAppInDarkTheme()
+    val liveVoiceCall by AgyVoiceCall.state.collectAsState()
+    val callBlocksMic = voiceCallActive || liveVoiceCall.inCall || liveVoiceCall.phase == AgyVoiceCall.Phase.ENDING
+
+    fun rejectIfVoiceCallBlockingMic(): Boolean {
+        val live = AgyVoiceCall.state.value
+        val blocked = voiceCallActive || live.inCall || live.phase == AgyVoiceCall.Phase.ENDING
+        if (blocked) Toast.makeText(context, L.components.chatInputBar.finishVoiceCallFirst, Toast.LENGTH_SHORT).show()
+        return blocked
+    }
+
+    fun ensureMicAvailableForInput(): Boolean {
+        if (rejectIfVoiceCallBlockingMic()) return false
+        JarvisController.suspendForAudioInput()
+        return true
+    }
 
     // Audio recording & Speech-to-Text state
     var recordMode by remember { mutableStateOf(AudioRecordMode.VOICE_NOTE) }
@@ -281,6 +298,7 @@ fun ChatInputBar(
                 mediaRecorder?.release()
             } catch (_: Exception) {}
             speechManager?.cancelTranscriptionSession()
+            JarvisController.resumeAfterAudioInput()
         }
     }
 
@@ -290,7 +308,7 @@ fun ChatInputBar(
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (!hasPermission) {
+        if (!hasPermission || !ensureMicAvailableForInput()) {
             return
         }
 
@@ -359,6 +377,7 @@ fun ChatInputBar(
         } catch (e: Exception) {
             Log.e("ChatInputBar", "Failed to start recording: ${e.message}")
             unstartedRecorder?.let { runCatching { it.release() } }
+            JarvisController.resumeAfterAudioInput()
             Toast.makeText(context, L.components.chatInputBar.couldNotStartAudioRecording, Toast.LENGTH_SHORT).show()
         }
     }
@@ -406,6 +425,7 @@ fun ChatInputBar(
     }
 
     fun triggerMicClick() {
+        if (rejectIfVoiceCallBlockingMic()) return
         val hasPermission = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
@@ -442,6 +462,7 @@ fun ChatInputBar(
     }
 
     fun startLiveDictation() {
+        if (rejectIfVoiceCallBlockingMic()) return
         val hasPerm = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
@@ -458,6 +479,7 @@ fun ChatInputBar(
             Toast.makeText(context, L.components.chatInputBar.speechServiceUnavailable, Toast.LENGTH_SHORT).show()
             return
         }
+        if (!ensureMicAvailableForInput()) return
 
         baseTextBeforeDictation = textFieldState.text.toString()
         isLiveDictating = true
@@ -505,6 +527,7 @@ fun ChatInputBar(
     }
 
     fun startAutoTranscribe() {
+        if (rejectIfVoiceCallBlockingMic()) return
         val hasPerm = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
@@ -521,6 +544,7 @@ fun ChatInputBar(
             Toast.makeText(context, L.components.chatInputBar.speechServiceUnavailable, Toast.LENGTH_SHORT).show()
             return
         }
+        if (!ensureMicAvailableForInput()) return
 
         baseTextBeforeDictation = textFieldState.text.toString()
         recordMode = AudioRecordMode.TRANSCRIBE
@@ -635,6 +659,18 @@ fun ChatInputBar(
             } else {
                 onAddAttachment(att)
             }
+        }
+    }
+
+    val screenMicActive = isRecordingAudio || isLiveDictating
+    LaunchedEffect(screenMicActive) {
+        if (!screenMicActive) JarvisController.resumeAfterAudioInput()
+    }
+    LaunchedEffect(callBlocksMic) {
+        if (callBlocksMic) {
+            if (isLiveDictating) stopLiveDictation()
+            if (isRecordingAudio) cancelAudioRecording()
+            JarvisController.resumeAfterAudioInput()
         }
     }
 

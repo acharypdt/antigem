@@ -16,6 +16,7 @@ import ai.antigem.data.agent.claude.ClaudeChatBackend
 import ai.antigem.data.audio.SpeechTranscriber
 import ai.antigem.data.remote.AgyHubClient
 import ai.antigem.data.remote.PromptExpansion
+import ai.antigem.data.voice.AgyVoiceCall
 import ai.antigem.domain.model.AgentKind
 import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.Conversation
@@ -71,6 +72,8 @@ object JarvisController {
     const val LOG_DIVIDER = "·"
     /** A voice counts as still talking this long after its last loud moment (bridges the gaps between syllables). */
     private const val VOICE_HANGOVER_MS = 400L
+    /** How long an Antigravity turn must stay idle before counting as finished (bridges brief gaps between steps). */
+    private const val AGY_IDLE_SETTLE_MS = 1400L
 
     enum class Phase { OFF, IDLE, LISTENING, THINKING, SPEAKING }
     enum class Risk { READ, NORMAL, RISKY }
@@ -188,7 +191,49 @@ object JarvisController {
     }
     private val hub by lazy { AgyHubClient() }
     @Volatile private var agyBusyUntil = 0L
+    @Volatile private var agyIdleSinceMs = 0L
+    @Volatile private var agyWasRawBusy = false
     @Volatile private var agyRefreshing = false
+    @Volatile private var screenAudioBusy = false
+
+    private fun isVoiceCallBusy(): Boolean = AgyVoiceCall.state.value.let {
+        it.inCall || it.phase == AgyVoiceCall.Phase.ENDING
+    }
+
+    private fun resetAgyBusyState() {
+        agyBusyUntil = 0L
+        agyIdleSinceMs = 0L
+        agyWasRawBusy = false
+    }
+
+    private fun releaseAudioResources(releaseMediaHold: Boolean): Boolean {
+        if (!attached) return false
+        val hadAudio = listening.value || wakeRunning || JarvisVoice.speaking.value || quietUntil > System.currentTimeMillis()
+        stopWake()
+        if (listening.value) cancelCapture()
+        silence()
+        if (releaseMediaHold) JarvisVoice.holdMedia(false)
+        return hadAudio
+    }
+
+    /**
+     * Releases Jarvis's microphone, wake-word listener, and TTS focus before an AGY voice call starts.
+     * Returns true if any audio/mic resource was active and may need a brief OS release beat.
+     */
+    fun suspendForVoiceCall(): Boolean = releaseAudioResources(releaseMediaHold = true)
+
+    /**
+     * Suspends Jarvis wake-word detection and active listening while the chat composer records or dictates audio.
+     */
+    fun suspendForAudioInput(): Boolean {
+        screenAudioBusy = true
+        return releaseAudioResources(releaseMediaHold = false)
+    }
+
+    /** Re-enables Jarvis wake-word detection once the chat composer finishes recording or dictating audio. */
+    fun resumeAfterAudioInput() {
+        screenAudioBusy = false
+    }
 
     // ---- listening state
     private val lock = Any()
@@ -378,7 +423,7 @@ object JarvisController {
                     if (speakEndedAt > 0 && !speaking && !isBusy && !listening.value && pendingAsk == null && now - speakEndedAt > 650) {
                         speakEndedAt = 0
                         // the model decides (jarvis_speak listen_after, or a question); "always" also listens after plain answers
-                        val wanted = when (JarvisPreferences.listenAfter.value) {
+                        val wanted = !isVoiceCallBusy() && !screenAudioBusy && when (JarvisPreferences.listenAfter.value) {
                             "never" -> false
                             "always" -> listenAfterRequested || inConversation
                             else -> listenAfterRequested
@@ -393,8 +438,8 @@ object JarvisController {
                     val last = _steps.value.lastOrNull()
                     if (last != null && !isBusy && !speaking && !listening.value && now - last.at > 5000) _steps.value = emptyList()
                     wasBusy = isBusy
-                    // the Antigravity Jarvis chat is never on screen: read its approvals from the hub while it works
-                    if (isBusy && JarvisPreferences.currentChatAgent.value == AgentKind.AGY.name && !agyRefreshing) {
+                    // the Antigravity Jarvis chat may run off screen: read its approvals from the hub while it works
+                    if ((isBusy || turnOpen) && JarvisPreferences.currentChatAgent.value == AgentKind.AGY.name && !agyRefreshing) {
                         val id = JarvisPreferences.currentChatId.value
                         if (id.isNotBlank()) {
                             agyRefreshing = true
@@ -428,6 +473,17 @@ object JarvisController {
     /** The user is talking to Jarvis or answering it right now (news waits). */
     fun isUserTalking(): Boolean = listening.value || pendingAsk != null
 
+    private fun agyRawBusy(id: String): Boolean {
+        if (System.currentTimeMillis() < agyBusyUntil) return true
+        val onScreen = vm.agyBackend.currentConversation.value?.id == id
+        if (onScreen && (vm.agyBackend.isCurrentChatActivelyRunning.value || vm.agyBackend.isCurrentChatBackgroundActive.value)) {
+            return true
+        }
+        val hubOnline = vm.agyBackend.systemConnectionState.value.isHubOnline
+        if (!hubOnline) return false
+        return vm.agyBackend.conversations.value.any { it.id == id && (it.isRunning || it.notFullyIdle) }
+    }
+
     private fun computeBusy(): Boolean {
         val id = JarvisPreferences.currentChatId.value
         if (id.isBlank()) return false
@@ -438,8 +494,25 @@ object JarvisController {
         } else if (JarvisPreferences.currentChatAgent.value == AgentKind.CODEX.name) {
             jarvisCodex.isCurrentChatActivelyRunning.value
         } else {
-            System.currentTimeMillis() < agyBusyUntil ||
-                vm.agyBackend.conversations.value.any { it.id == id && it.isRunning }
+            if (agyRawBusy(id)) {
+                agyIdleSinceMs = 0L
+                agyWasRawBusy = true
+                true
+            } else if (agyWasRawBusy || turnOpen) {
+                val now = System.currentTimeMillis()
+                val since = agyIdleSinceMs
+                if (since == 0L) {
+                    agyIdleSinceMs = now
+                    true
+                } else if (now - since < AGY_IDLE_SETTLE_MS) {
+                    true
+                } else {
+                    agyWasRawBusy = false
+                    false
+                }
+            } else {
+                false
+            }
         }
     }
 
@@ -533,6 +606,14 @@ object JarvisController {
         val calls = turnToolCalls
         scope.launch {
             delay(700) // a late jarvis_speak may still be on its way
+            if (turnOpen || computeBusy()) {
+                // AGY resumed between steps before settling: keep the turn open and avoid reading a mid-turn snippet
+                if (!turnOpen) {
+                    turnOpen = true
+                    firstTurnOfChat = first
+                }
+                return@launch
+            }
             val reply = lastJarvisReply() ?: JarvisText.Reply("", null)
             val text = reply.text
             val seenKey = text + "|" + reply.error.orEmpty()
@@ -682,18 +763,26 @@ object JarvisController {
                     ))
                     continue
                 }
+                while (isVoiceCallBusy() && pendingQuestions().any { it.key == q.key }) delay(500)
+                if (pendingQuestions().none { it.key == q.key }) continue
                 val responses = ArrayList<AskQuestionResponseItemDto>()
                 val summary = ArrayList<String>()
                 var skipped = false
+                var interruptedByCall = false
                 val who = if (q.source == "task") JarvisTasks.find(q.chatId)?.title?.let { L.jarvis.controller.theTaskValueAsks(it) }.orEmpty() else ""
                 for ((i, question) in qn.questions.withIndex()) {
+                    if (isVoiceCallBusy()) { interruptedByCall = true; break }
                     val answer = ask((if (i == 0) who else "") + describeQuestion(question), 60_000)
+                    if (answer == null && isVoiceCallBusy()) { interruptedByCall = true; break }
                     if (answer == null || skipWords.containsMatchIn(answer)) { skipped = true; break }
                     val (r, s) = responseOf(question, answer)
                     responses += r
                     summary += s
                 }
-                if (skipped) {
+                if (interruptedByCall) {
+                    handledQuestions.remove(q.key)
+                    delay(1000)
+                } else if (skipped) {
                     q.backend.skipChoices(q.call)
                     speakOut(L.jarvis.controller.okayIToldItToUse)
                 } else {
@@ -749,7 +838,7 @@ object JarvisController {
             if (!last.isNullOrBlank()) msg += L.jarvis.controller.itSaysFirstsentence(firstSentence(last, 160))
         }
         postStatus(L.jarvis.controller.doneTitle(title), explicit = false)
-        if (listening.value || pendingAsk != null) return // never talk over the user
+        if (listening.value || pendingAsk != null || isVoiceCallBusy()) return // never talk over the user or voice call
         addLog("Jarvis", msg)
         speakOut(msg)
     }
@@ -780,7 +869,8 @@ object JarvisController {
         }
         scope.launch {
             var w = 0
-            while ((listening.value || pendingAsk != null) && w < 240) { delay(500); w++ }
+            while ((listening.value || pendingAsk != null || isVoiceCallBusy()) && w < 240) { delay(500); w++ }
+            if (isVoiceCallBusy()) return@launch
             addLog("Jarvis", msg)
             speakOut(msg)
         }
@@ -792,7 +882,8 @@ object JarvisController {
         if (t.isEmpty() || !JarvisPreferences.enabled.value) return
         scope.launch {
             var w = 0
-            while ((listening.value || pendingAsk != null) && w < 240) { delay(500); w++ }
+            while ((listening.value || pendingAsk != null || isVoiceCallBusy()) && w < 240) { delay(500); w++ }
+            if (isVoiceCallBusy()) return@launch
             addLog("Jarvis", t)
             speakOut(t)
         }
@@ -817,7 +908,7 @@ object JarvisController {
         val w = vm.claudeBackend.rateLimits.value["five_hour"] ?: return
         val left = 1.0 - w.utilization
         val window = w.resetsAt ?: 0L
-        if (left <= 0.15 && window != usageWarnedFor && !listening.value) {
+        if (left <= 0.15 && window != usageWarnedFor && !listening.value && !isVoiceCallBusy()) {
             usageWarnedFor = window
             scope.launch { speakOut(L.jarvis.controller.headsUpOnlyAboutRoundPercent(Math.round(left * 100).coerceAtLeast(0))) }
         }
@@ -851,6 +942,10 @@ object JarvisController {
     /** The mic button: start listening, stop speaking, or send what has been heard so far. */
     fun onMicPressed(origin: Origin = Origin.BUTTON) {
         if (!JarvisPreferences.enabled.value) return
+        if (isVoiceCallBusy()) {
+            showNotice(L.jarvis.controller.finishVoiceCallFirst)
+            return
+        }
         when {
             listening.value -> finishListening()
             isSpeaking() -> { silence(); startListening(origin = origin) }
@@ -876,6 +971,10 @@ object JarvisController {
         if (!JarvisPreferences.enabled.value) return false
         if (!JarvisPreferences.voiceAssistant.value) {
             showNotice(L.jarvis.controller.jarvisIsSetToChatOnly, "settings")
+            return false
+        }
+        if (isVoiceCallBusy()) {
+            if (origin != Origin.FOLLOWUP && origin != Origin.ASK) showNotice(L.jarvis.controller.finishVoiceCallFirst)
             return false
         }
         if (listening.value) return true
@@ -1280,13 +1379,26 @@ object JarvisController {
     /**
      * A message typed into the chat on screen. Returns what to send: for a Jarvis text chat the message with its hidden
      * Jarvis note (the guide on the first message, then the rules, live context and mission brief), unchanged for any
-     * other chat, or null when Jarvis took it (typed into the voice Jarvis chat: it goes there as a typed turn).
+     * other chat, or null when Jarvis took it (typed into the voice Jarvis chat: it goes there as a typed turn, unless
+     * [allowDirectMediaSend] is true so inline/cloud media must travel through the screen backend).
      */
-    fun interceptScreenMessage(chatId: String?, text: String): String? {
+    fun interceptScreenMessage(chatId: String?, text: String, allowDirectMediaSend: Boolean = false): String? {
         if (!attached || !JarvisPreferences.enabled.value || chatId.isNullOrBlank()) return text
         if (chatId == JarvisPreferences.currentChatId.value && !JarvisManagers.isTextManager(chatId)) {
-            submitText(text)
-            return null
+            if (!allowDirectMediaSend) {
+                submitText(text)
+                return null
+            }
+            val shown = PromptExpansion.collapse(text).trim().ifBlank { text }
+            if (shown.isNotEmpty()) addLog("You", shown)
+            val agent = JarvisPreferences.agentKind ?: agentOfChat(chatId)
+            val (note, needsBoot) = prepareVoiceTurnNote(
+                chatId = chatId,
+                freshChat = false,
+                heardVia = Origin.TYPED.label
+            )
+            markVoiceTurnDispatched(chatId, agent, needsBoot)
+            return PromptExpansion.hidden(note) + text
         }
         // an older voice chat the user writes in now: it carries on as a Jarvis text chat
         if (JarvisPreferences.isJarvisChat(chatId) && !JarvisManagers.isTextManager(chatId)) {
@@ -1365,6 +1477,7 @@ object JarvisController {
         expectingReply = false
         listenAfterRequested = false
         turnOpen = false
+        resetAgyBusyState()
         pendingAsk?.complete("")
         while (outbox.tryReceive().isSuccess) { /* drop queued sentences */ }
         // queued news stays queued (it is about real work) but waits a moment after a "stop"
@@ -1479,6 +1592,7 @@ object JarvisController {
         JarvisPreferences.currentChatId.set("")
         JarvisPreferences.currentChatMessages.set(0)
         JarvisPreferences.bootSentFor.set("")
+        resetAgyBusyState()
         lastReplySeen = ""
         // the history stays (the panel shows all of it); a divider marks where the new chat begins
         if (clearLog && _log.value.isNotEmpty() && _log.value.last().first != LOG_DIVIDER) {
@@ -1531,6 +1645,48 @@ object JarvisController {
         return "The previous Jarvis chat was closed. Its last lines (continue from here without repeating them):\n$recent"
     }
 
+    private fun prepareVoiceTurnNote(
+        chatId: String,
+        freshChat: Boolean,
+        heardVia: String?,
+        interrupted: Boolean = false,
+        sendPhrase: String? = null,
+        carry: String = ""
+    ): Pair<String, Boolean> {
+        // the full guide goes into the first message of a chat (again when the guide changed with an app update)
+        val needsBoot = freshChat || JarvisPreferences.bootSentFor.value != "$chatId|${JarvisSkill.version}"
+        val context = if (JarvisPreferences.contextInPrompt.value || needsBoot) JarvisSkill.liveContext(heardVia)
+        else heardVia?.let { "heard_via: $it" }.orEmpty()
+        val note = buildString {
+            append(if (needsBoot) JarvisSkill.bootPack(context) else JarvisSkill.preamble(context))
+            // the user changed the persona or their notes in Settings since this chat was told: tell it once
+            if (!needsBoot && JarvisPreferences.profileSentFor.value != "$chatId|${JarvisSkill.profileHash()}") {
+                append("\n\n[Updated by the user in Settings → Jarvis, follow from now on]\n")
+                append(JarvisSkill.profileSection() ?: "The persona and the notes about the user were cleared: drop what they said.")
+            }
+            if (interrupted) append("\n(The user interrupted your previous turn with this message: switch to it.)")
+            sendPhrase?.let { append("\n(The user ended with “$it”, which the app took as the send command and cut off. If it was meant as part of the request, take it into account.)") }
+            if (carry.isNotBlank()) append("\n\n").append(carry)
+        }
+        turnSpoke = false
+        turnToolCalls = 0
+        turnOpen = true
+        firstTurnOfChat = freshChat
+        return note to needsBoot
+    }
+
+    private fun markVoiceTurnDispatched(chatId: String, agent: AgentKind, needsBoot: Boolean) {
+        if (needsBoot) JarvisPreferences.bootSentFor.set("$chatId|${JarvisSkill.version}")
+        JarvisPreferences.profileSentFor.set("$chatId|${JarvisSkill.profileHash()}")
+        JarvisPreferences.currentChatMessages.set(JarvisPreferences.currentChatMessages.value + 1)
+        if (agent == AgentKind.AGY) {
+            agyBusyUntil = System.currentTimeMillis() + 8000L
+            agyIdleSinceMs = 0L
+            agyWasRawBusy = true
+        }
+        touch()
+    }
+
     /** [retried]: this is the second try, in a new chat, after the old Jarvis chat turned out to be gone. */
     private suspend fun sendToJarvis(m: Outgoing, interrupted: Boolean = false, retried: Boolean = false) {
         val reason = rotationReason()
@@ -1547,26 +1703,15 @@ object JarvisController {
         }
         val chatId = JarvisPreferences.currentChatId.value
         val freshChat = chatId.isBlank() || JarvisPreferences.currentChatAgent.value != agent.name
-        // the full guide goes into the first message of a chat (again when the guide changed with an app update)
-        val needsBoot = freshChat || JarvisPreferences.bootSentFor.value != "$chatId|${JarvisSkill.version}"
         val heardVia = if (m.event) "phone event" else m.origin?.label
-        val context = if (JarvisPreferences.contextInPrompt.value || needsBoot) JarvisSkill.liveContext(heardVia)
-        else heardVia?.let { "heard_via: $it" }.orEmpty()
-        val note = buildString {
-            append(if (needsBoot) JarvisSkill.bootPack(context) else JarvisSkill.preamble(context))
-            // the user changed the persona or their notes in Settings since this chat was told: tell it once
-            if (!needsBoot && JarvisPreferences.profileSentFor.value != "$chatId|${JarvisSkill.profileHash()}") {
-                append("\n\n[Updated by the user in Settings → Jarvis, follow from now on]\n")
-                append(JarvisSkill.profileSection() ?: "The persona and the notes about the user were cleared: drop what they said.")
-            }
-            if (interrupted) append("\n(The user interrupted your previous turn with this message: switch to it.)")
-            m.sendPhrase?.let { append("\n(The user ended with “$it”, which the app took as the send command and cut off. If it was meant as part of the request, take it into account.)") }
-            if (carry.isNotBlank()) append("\n\n").append(carry)
-        }
-        turnSpoke = false
-        turnToolCalls = 0
-        turnOpen = true
-        firstTurnOfChat = freshChat
+        val (note, needsBoot) = prepareVoiceTurnNote(
+            chatId = chatId,
+            freshChat = freshChat,
+            heardVia = heardVia,
+            interrupted = interrupted,
+            sendPhrase = m.sendPhrase,
+            carry = carry
+        )
         val prompt = PromptExpansion.hidden(note) + m.text
         val existingId = if (freshChat) "" else chatId
         val errorBefore = if (agent == AgentKind.CLAUDE) jarvisClaude.conversationError.value else null
@@ -1583,17 +1728,16 @@ object JarvisController {
             // the saved Jarvis chat was deleted: start a new one and send this message there (once)
             if (!retried && existingId.isNotBlank() && missingChat.containsMatchIn(e.message.orEmpty())) {
                 turnOpen = false
+                resetAgyBusyState()
                 replaceMissingChat(existingId, m.text)
                 sendToJarvis(m, interrupted = false, retried = true)
                 return
             }
             turnOpen = false
+            resetAgyBusyState()
             throw e
         }
-        if (needsBoot) JarvisPreferences.bootSentFor.set("${JarvisPreferences.currentChatId.value}|${JarvisSkill.version}")
-        JarvisPreferences.profileSentFor.set("${JarvisPreferences.currentChatId.value}|${JarvisSkill.profileHash()}")
-        JarvisPreferences.currentChatMessages.set(JarvisPreferences.currentChatMessages.value + 1)
-        touch()
+        markVoiceTurnDispatched(JarvisPreferences.currentChatId.value, agent, needsBoot)
         // Claude reports a missing chat as an error of the chat, a moment after sending
         if (agent == AgentKind.CLAUDE && existingId.isNotBlank() && !retried) {
             scope.launch {
@@ -1714,7 +1858,9 @@ object JarvisController {
             JarvisPreferences.currentChatAgent.set(AgentKind.AGY.name)
             JarvisPreferences.addChatId(id)
         }
-        agyBusyUntil = System.currentTimeMillis() + 5000
+        agyBusyUntil = System.currentTimeMillis() + 8000L
+        agyIdleSinceMs = 0L
+        agyWasRawBusy = true
         JarvisTasks.clearAgyPending(id)
         hub.sendUserPrompt(
             cascadeId = id,
@@ -1722,7 +1868,10 @@ object JarvisController {
             modelEnum = modelEnum,
             autoExecutionPolicy = "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER"
         ).getOrThrow()
-        scope.launch { delay(2500); runCatching { vm.agyBackend.syncAgyConversations(force = true) } }
+        scope.launch {
+            if (vm.agyBackend.currentConversation.value?.id != id) delay(2500)
+            runCatching { vm.agyBackend.syncAgyConversations(force = true) }
+        }
     }
 
     private fun defaultWorkspace(): String {
@@ -1863,7 +2012,10 @@ object JarvisController {
                 }
                 "Stopped."
             }
-            AgentKind.AGY -> hub.cancelCascadeInvocation(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
+            AgentKind.AGY -> {
+                if (id == JarvisPreferences.currentChatId.value) resetAgyBusyState()
+                hub.cancelCascadeInvocation(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
+            }
             AgentKind.OPENCODE -> vm.openCodeBackend.interrupt(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
             AgentKind.CODEX -> vm.codexBackend.interrupt(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
             AgentKind.LOCAL -> { if (vm.currentConversation.value?.id == id) vm.localBackend.stopStreaming(); "Stopped." }
@@ -1922,6 +2074,7 @@ object JarvisController {
         // "chat only": nothing is said (it is still in the log)
         if (t.isEmpty() || !JarvisPreferences.voiceAssistant.value) return
         _said.value = t
+        if (isVoiceCallBusy()) return
         if (JarvisPreferences.quietMode.value) {
             val dur = (1800L + t.length * 55L).coerceAtMost(9000L)
             quietUntil = System.currentTimeMillis() + dur
@@ -1949,6 +2102,7 @@ object JarvisController {
 
     /** Speaks [question] and returns what the user answers (null when nothing was heard in time). */
     suspend fun ask(question: String, timeoutMs: Long = ASK_TIMEOUT_MS): String? = askMutex.withLock {
+        if (isVoiceCallBusy()) return@withLock null
         val d = CompletableDeferred<String>()
         pendingAsk = d
         // the answer comes back to the model here: no extra listening afterwards for an earlier jarvis_speak of this turn
@@ -2037,7 +2191,7 @@ object JarvisController {
 
     private fun pumpWake(speaking: Boolean) {
         val want = JarvisPreferences.voiceAssistant.value && JarvisPreferences.handsFree.value && JarvisPreferences.hotword.value == "phrase" &&
-            !listening.value && !speaking && hasMic()
+            !listening.value && !speaking && !isVoiceCallBusy() && !screenAudioBusy && hasMic()
         if (want && !wakeRunning) startWake()
         else if (!want && wakeRunning) stopWake()
         // a heard wake phrase fires once the sentence after it has ended
@@ -2364,6 +2518,12 @@ object JarvisController {
                 val prefix = if (risky) L.jarvis.controller.carefulThisLooksRisky else ""
                 val question = L.jarvis.controller.prefixWhoWantsToSummaryApprove(prefix, who, p.summary) +
                     (if (risky) L.jarvis.controller.toApproveItSayYesRunIt else "")
+                // Never pull AUDIOFOCUS_GAIN_TRANSIENT or ask by voice while an AGY voice call owns audio/mic
+                if (isVoiceCallBusy()) {
+                    handledPermissions.remove(p.key)
+                    delay(1000)
+                    continue
+                }
                 // music and videos pause while the user answers, so they can't answer for them
                 JarvisVoice.holdMedia(true)
                 val answer = try { ask(question) } finally { JarvisVoice.holdMedia(false) }
@@ -2498,7 +2658,7 @@ object JarvisController {
                 if (Build.VERSION.SDK_INT >= 26) v?.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
                 else v?.vibrate(ms)
             }
-            if (kind != 3 && JarvisPreferences.earcons.value) {
+            if (kind != 3 && JarvisPreferences.earcons.value && !isVoiceCallBusy()) {
                 val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, if (kind == 4) 35 else 55)
                 tg.startTone(when (kind) { 1 -> ToneGenerator.TONE_PROP_BEEP; 4 -> ToneGenerator.TONE_PROP_BEEP2; else -> ToneGenerator.TONE_PROP_ACK }, 110)
                 scope.launch { delay(400); tg.release() }

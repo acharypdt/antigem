@@ -16,6 +16,7 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import ai.antigem.data.jarvis.JarvisController
 import ai.antigem.data.preferences.AuthPreferences
 import exa.language_server_pb.Model
 import exa.remote_agent_proxy_pb.VoiceClientMessage
@@ -191,6 +192,7 @@ object AgyVoiceCall {
         carryLog = emptyList()
         runCatching { AgyVoiceCallService.start(app) }.onFailure { Log.w(TAG, "foreground service: ${it.message}") }
         s.job = scope.launch {
+            val suspendedJarvisAudio = JarvisController.suspendForVoiceCall()
             val (cid, model) = try {
                 prepare()
             } catch (e: CallRefused) {
@@ -228,6 +230,8 @@ object AgyVoiceCall {
             }
             if (session !== s) return@launch
 
+            if (suspendedJarvisAudio || JarvisController.suspendForVoiceCall()) delay(200)
+            if (session !== s) return@launch
             s.route.begin(_state.value.speaker)
             s.player.start()
             s.startPulses()
@@ -756,9 +760,9 @@ object AgyVoiceCall {
         }
 
         @SuppressLint("MissingPermission")
-        private fun micLoop() {
+        private fun openMicRecorder(): AudioRecord? {
             val minBuf = AudioRecord.getMinBufferSize(MIC_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            val rec = try {
+            return try {
                 AudioRecord(
                     MediaRecorder.AudioSource.VOICE_COMMUNICATION, MIC_RATE, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, max(minBuf, MIC_CHUNK_SAMPLES * 2 * 4)
@@ -766,13 +770,44 @@ object AgyVoiceCall {
             } catch (e: Exception) {
                 lastFailure = e
                 fail(this, L.voice.agyVoiceCall.theMicrophoneIsNotAvailableMessage(e.message), Problem.MIC)
-                return
+                null
             }
-            if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                rec.release()
-                fail(this, L.voice.agyVoiceCall.theMicrophoneIsNotAvailableAllow, Problem.MIC)
-                return
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun acquireStartedRecorder(): AudioRecord? {
+            // Another audio owner (e.g., wake STT or dictation) can take a beat to release the hardware mic.
+            for (attempt in 0..1) {
+                val candidate = openMicRecorder() ?: return null
+                if (candidate.state != AudioRecord.STATE_INITIALIZED) {
+                    candidate.release()
+                    if (attempt == 0 && micRunning && !endRequested) {
+                        runCatching { Thread.sleep(300) }
+                        continue
+                    }
+                    fail(this, L.voice.agyVoiceCall.theMicrophoneIsNotAvailableAllow, Problem.MIC)
+                    return null
+                }
+                val started = runCatching {
+                    candidate.startRecording()
+                    candidate.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                }.getOrDefault(false)
+                if (started) return candidate
+                runCatching { candidate.stop() }
+                candidate.release()
+                if (attempt == 0 && micRunning && !endRequested) {
+                    runCatching { Thread.sleep(300) }
+                    continue
+                }
+                fail(this, L.voice.agyVoiceCall.anotherAppIsUsingTheMicrophone, Problem.MIC)
+                return null
             }
+            return null
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun micLoop() {
+            val rec = acquireStartedRecorder() ?: return
             // VOICE_COMMUNICATION usually brings these; asking again is harmless where it does
             val aec = if (AcousticEchoCanceler.isAvailable()) runCatching { AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } }.getOrNull() else null
             val ns = if (NoiseSuppressor.isAvailable()) runCatching { NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } }.getOrNull() else null
@@ -780,11 +815,6 @@ object AgyVoiceCall {
             // waiting for you to finish instead of answering
             val agc = if (AutomaticGainControl.isAvailable()) runCatching { AutomaticGainControl.create(rec.audioSessionId)?.apply { enabled = false } }.getOrNull() else null
             try {
-                rec.startRecording()
-                if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                    fail(this, L.voice.agyVoiceCall.anotherAppIsUsingTheMicrophone, Problem.MIC)
-                    return
-                }
                 val buf = ShortArray(MIC_CHUNK_SAMPLES)
                 val bytes = ByteArray(MIC_CHUNK_SAMPLES * 2)
                 var level = 0f
