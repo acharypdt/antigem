@@ -1872,12 +1872,9 @@ fun ChatScreen(
                 onSearchQueryChange = { query ->
                     viewModel.searchConversations(query)
                 },
-                onOpenOffice = onNavigateToOffice?.let { nav ->
-                    {
-                        scope.launch { drawerState.close() }
-                        nav()
-                    }
-                },
+                // direct pass-through (no nested lambda here: one inside this huge drawer lambda tripped
+                // D8 desugaring into a VerifyError on Android 16 — the drawer stays as-is behind the office)
+                onOpenOffice = onNavigateToOffice,
                 authInfo = agyAuthInfo,
                 isAuthBusy = isAuthBusy,
                 onLogin = {
