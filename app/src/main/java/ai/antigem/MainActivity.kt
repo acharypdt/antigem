@@ -36,6 +36,8 @@ enum class AppViewMode {
     BROWSER,
     NOTES,
     FILES,
+    /** The virtual office: role agents at their desks, live, and their meetings (kept once opened) */
+    OFFICE,
     /** The Run screen: a folder's commands and their live output (runs keep going on other screens) */
     RUN,
     /** Private Space: passwords, API keys, 2FA and private notes, encrypted; composed only while shown */
@@ -114,6 +116,7 @@ class MainActivity : ComponentActivity() {
         ai.antigem.data.jarvis.JarvisPreferences.init(this)
         ai.antigem.data.context.GlobalContext.init(this)
         ai.antigem.data.office.RoleAgentStore.init(this)
+        ai.antigem.data.office.OfficeTasks.init(this)
         ai.antigem.data.memory.AgentMemory.init(this)
         ai.antigem.data.egm.EgmManager.init(this)
         ai.antigem.data.remote.inspector.NetworkInspectorManager.isEnabled =
@@ -531,6 +534,10 @@ class MainActivity : ComponentActivity() {
                                             previousViewMode = currentViewMode
                                             currentViewMode = AppViewMode.FILES
                                         },
+                                        onNavigateToOffice = {
+                                            previousViewMode = currentViewMode
+                                            currentViewMode = AppViewMode.OFFICE
+                                        },
                                         onBottomAreaTopChanged = { chatBottomAreaTop.value = it }
                                     )
                                 }
@@ -645,6 +652,35 @@ class MainActivity : ComponentActivity() {
                                                 if (previousViewMode == AppViewMode.NOTES) AppViewMode.CHAT else previousViewMode
                                         }
                                     )
+                                }
+
+                                // Persistent Virtual Office Screen (role agents at their desks, live; kept once opened)
+                                var hasEverOpenedOffice by remember { mutableStateOf(false) }
+                                if (currentViewMode == AppViewMode.OFFICE) hasEverOpenedOffice = true
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            val isVisible = currentViewMode == AppViewMode.OFFICE
+                                            alpha = if (isVisible) 1f else 0f
+                                            translationX = if (isVisible) 0f else 20000f
+                                        }
+                                        .pageSnapshotSource(AppViewMode.OFFICE, pageOverviewInUse)
+                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.OFFICE)
+                                ) {
+                                    if (hasEverOpenedOffice) {
+                                        ai.antigem.ui.office.OfficeScreen(
+                                            onClose = {
+                                                currentViewMode =
+                                                    if (previousViewMode == AppViewMode.OFFICE) AppViewMode.CHAT else previousViewMode
+                                            },
+                                            onOpenChat = { role ->
+                                                chatViewModel.startChatWithRoleAgent(role)
+                                                previousViewMode = currentViewMode
+                                                currentViewMode = AppViewMode.CHAT
+                                            }
+                                        )
+                                    }
                                 }
 
                                 // Persistent Files Screen (file explorer: folder, history and clipboard survive switching away)

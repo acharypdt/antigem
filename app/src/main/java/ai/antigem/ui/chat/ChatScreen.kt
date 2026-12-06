@@ -341,6 +341,7 @@ fun ChatScreen(
     // null where that screen doesn't exist (the floating chat window): its header icon is then hidden
     onNavigateToNotes: (() -> Unit)? = null,
     onNavigateToFiles: (() -> Unit)? = null,
+    onNavigateToOffice: (() -> Unit)? = null,
     // Y (root px) where the bottom input area starts, including the jump-to-top/bottom button that floats just above
     // it; the floating app switcher keeps above it while the keyboard is open. null while the text box is expanded over
     // the screen: the switcher then stays where the user put it, like on screens without an input box
@@ -1870,6 +1871,12 @@ fun ChatScreen(
                 },
                 onSearchQueryChange = { query ->
                     viewModel.searchConversations(query)
+                },
+                onOpenOffice = onNavigateToOffice?.let { nav ->
+                    {
+                        scope.launch { drawerState.close() }
+                        nav()
+                    }
                 },
                 authInfo = agyAuthInfo,
                 isAuthBusy = isAuthBusy,

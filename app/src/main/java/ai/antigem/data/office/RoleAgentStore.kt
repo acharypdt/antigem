@@ -103,6 +103,11 @@ object RoleAgentStore {
 
     fun roleIdForChat(chatId: String?): String? = chatId?.let { id -> synchronized(chatRole) { chatRole[id] } }
 
+    /** The chats started from this role agent (for office presence: is one of them working right now?). */
+    fun chatIdsForRole(roleId: String): List<String> = synchronized(chatRole) {
+        chatRole.entries.filter { it.value == roleId }.map { it.key }
+    }
+
     /** The hidden instructions block for the role that owns [chatId] (or for [roleId] directly), or null. */
     fun instructionsFor(roleId: String?): String? = byId(roleId)?.instructionsBlock()
 
