@@ -28,7 +28,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.clip
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -77,7 +77,7 @@ private fun agentColor(agent: RoleAgent): Color = palette[((agent.colorIndex % p
 
 private fun initialsOf(agent: RoleAgent): String {
     val words = agent.displayName.split(Regex("\\s+")).filter { it.isNotBlank() }
-    return words.take(2).joinToString("") { it.first().uppercaseChar() }.ifBlank { "AI" }
+    return words.take(2).joinToString("") { it.first().uppercase() }.ifBlank { "AI" }
 }
 
 /**
@@ -636,7 +636,7 @@ private fun DrawScope.drawAgent(
     val name = agent.name.ifBlank { agent.role.ifBlank { "Agent" } }
     val nameLayout = textMeasurer.measure(
         name,
-        TextStyle(color = if (state == Presence.OFFLINE) mutedLabel else labelColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1)
+        TextStyle(color = if (state == Presence.OFFLINE) mutedLabel else labelColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
     )
     drawText(nameLayout, topLeft = Offset(c.x - nameLayout.size.width / 2f, c.y + radius * 1.15f))
 }
