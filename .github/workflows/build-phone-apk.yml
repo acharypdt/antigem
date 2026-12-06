@@ -6,6 +6,16 @@ name: Build Phone APK
 
 on:
   workflow_dispatch:
+  # Every code push on the feature branch builds the phone APK right away (no manual dispatch needed).
+  push:
+    branches:
+      - feat/role-agents-office
+    paths:
+      - 'app/src/main/**'
+      - 'app/build.gradle.kts'
+      - 'agy_ide_bridge/**'
+      - 'scripts/build_all_apks.sh'
+      - '.github/workflows/build-phone-apk.yml'
 
 permissions:
   contents: read
