@@ -278,7 +278,7 @@ private fun RoleAgentEditor(
                         Row(
                             Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).clickable {
                                 pickedSkills = if (picked) pickedSkills - s.id else pickedSkills + s.id
-                            }.semantics { role = Role.Checkbox; toggleableState = ToggleableState(picked) }.padding(vertical = 4.dp, horizontal = 4.dp),
+                            }.semantics { this.role = Role.Checkbox; toggleableState = ToggleableState(picked) }.padding(vertical = 4.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(checked = picked, onCheckedChange = {
