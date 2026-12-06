@@ -9,6 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import ai.antigem.data.office.RoleAgentBuilder
 import ai.antigem.data.office.RoleAgentStore
 import ai.antigem.data.skills.AgentSkillDto
 import ai.antigem.data.skills.AgentSkillsClient
@@ -83,10 +85,43 @@ fun RoleAgentsEntryRow(onClick: () -> Unit, modifier: Modifier = Modifier) {
 fun RoleAgentsScreen(onStartChat: (RoleAgent) -> Unit = {}) {
     val agents by RoleAgentStore.agents.collectAsState()
     var editing by remember { mutableStateOf<RoleAgent?>(null) }
+    var showAi by remember { mutableStateOf(false) }
+    val builderState by RoleAgentBuilder.state.collectAsState()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+
+    // AI finished designing an agent: open it in the editor, prefilled, to review before saving.
+    LaunchedEffect(builderState) {
+        val s = builderState
+        if (s is RoleAgentBuilder.State.Done) {
+            editing = s.agent
+            showAi = false
+            RoleAgentBuilder.reset()
+        }
+    }
 
     Column(Modifier.fillMaxSize().bouncyVerticalScroll(rememberScrollState()).padding(16.dp)) {
         Text(L.settings.roleAgents.intro, fontSize = 12.5.sp, lineHeight = 17.sp, color = muted)
+        Spacer(Modifier.height(14.dp))
+
+        // ----- create with AI -----
+        Surface(
+            onClick = { showAi = true },
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(40.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Outlined.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary) }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(L.settings.roleAgents.aiCreateTitle, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(L.settings.roleAgents.aiCreateHint, fontSize = 12.5.sp, lineHeight = 17.sp, color = muted)
+                }
+            }
+        }
         Spacer(Modifier.height(16.dp))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -133,6 +168,83 @@ fun RoleAgentsScreen(onStartChat: (RoleAgent) -> Unit = {}) {
             onDismiss = { editing = null }
         )
     }
+
+    if (showAi) {
+        AiCreateRoleAgentDialog(onDismiss = { showAi = false })
+    }
+}
+
+/**
+ * "Describe it, AI designs it": the user writes what kind of agent they want (any language); RoleAgentBuilder
+ * has a strong enabled model design the whole role agent in the background, and the result lands prefilled in
+ * the editor (see RoleAgentsScreen).
+ */
+@Composable
+private fun AiCreateRoleAgentDialog(onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val builderState by RoleAgentBuilder.state.collectAsState()
+    var description by remember { mutableStateOf("") }
+    val working = builderState is RoleAgentBuilder.State.Working
+    val failed = builderState is RoleAgentBuilder.State.Failed
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+
+    AlertDialog(
+        onDismissRequest = {
+            if (working) RoleAgentBuilder.cancel()
+            onDismiss()
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 560.dp),
+        title = { Text(L.settings.roleAgents.aiDialogTitle, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (working) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(L.settings.roleAgents.aiWorking, fontSize = 13.5.sp, lineHeight = 18.sp)
+                    }
+                } else {
+                    Text(L.settings.roleAgents.aiDialogHint, fontSize = 12.5.sp, lineHeight = 17.sp, color = muted)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = description, onValueChange = { description = it },
+                        label = { Text(L.settings.roleAgents.aiDescription) },
+                        minLines = 3, maxLines = 8,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (failed) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            L.settings.roleAgents.aiFailed,
+                            fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (working) {
+                TextButton(onClick = { RoleAgentBuilder.cancel(); onDismiss() }) { Text(L.common.cancel) }
+            } else {
+                Button(
+                    enabled = description.isNotBlank(),
+                    onClick = {
+                        val vm = ai.antigem.ui.chat.ChatViewModelHolder.get(context.applicationContext as android.app.Application)
+                        RoleAgentBuilder.start(scope, description, vm)
+                    }
+                ) {
+                    Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(L.settings.roleAgents.aiGenerate)
+                }
+            }
+        },
+        dismissButton = {
+            if (!working) TextButton(onClick = onDismiss) { Text(L.common.cancel) }
+        }
+    )
 }
 
 @Composable
