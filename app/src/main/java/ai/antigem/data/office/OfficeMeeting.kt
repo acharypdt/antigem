@@ -359,7 +359,7 @@ object OfficeMeeting {
                 "\nYou are the first to speak. Open with your role's view on this topic.\n"
             } else {
                 "\nSo far in this meeting:\n" +
-                    session.transcript.takeLast(14).joinToString("\n") { "${it.speakerName}: ${it.text}" } +
+                    session.transcript.takeLast(8).joinToString("\n") { "${it.speakerName}: ${it.text.take(500)}" } +
                     "\n\nNow it is your turn. Speak in your role, build on what was said, " +
                     "add what only your role would know, and disagree openly when your role would. " +
                     "Speak like a person talking in a meeting: 1–3 short, natural sentences " +

@@ -6636,6 +6636,8 @@
     "office.tapToSpeak": "Tap the mic and speak",
     "office.listening": "Listening…",
     "office.voiceNotAvailable": "Voice input is not available (mic permission or speech service).",
+    "office.micOn": "Mic on",
+    "office.micPaused": "Agent speaking — mic resumes after",
     "settings.roleAgents.companyTitle": "The company",
     "settings.roleAgents.companyHint": "CEO, CTO, DEV, HR, Marketing, Sales, Finance and QA from the Hermes3D roster — departments and reporting lines included.",
     "settings.roleAgents.addCompany": "Add the company",

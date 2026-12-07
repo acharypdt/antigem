@@ -167,6 +167,11 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                 }.maxByOrNull { it.second.length }
                 if (addressed != null) {
                     val rest = text.substring(addressed.second.length).trim().trim(',', ':', '!', '?')
+                    // Calling another agent by name while one is mid-thought: stop that one, the named agent answers now.
+                    val currentSpeaker = (OfficeMeeting.state.value as? OfficeMeeting.State.Running)?.session?.currentSpeakerId
+                    if (addressed.first.id != currentSpeaker && speakerPhase == "thinking") {
+                        OfficeMeeting.interrupt()
+                    }
                     OfficeMeeting.sayTo(addressed.first.id, rest.ifBlank { text })
                 } else {
                     OfficeMeeting.say(text)
@@ -209,19 +214,11 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startListening() else voiceHint = L.office.voiceNotAvailable
     }
-    val toggleListening: () -> Unit = {
-        if (listening) {
-            listening = false
-            flushJob?.cancel()
-            transcriber.stopTranscriptionSession { last ->
-                val tail = last?.trim().orEmpty()
-                if (tail.isNotBlank() && !speechBuffer.endsWith(tail)) {
-                    speechBuffer = listOf(speechBuffer, tail).filter { it.isNotBlank() }.joinToString(" ")
-                }
-                flushSpeech()
-            }
-        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startListening()
+    // No mic button: the user's mic opens automatically with the meeting and stays open.
+    // (It pauses by itself while an agent speaks, so the speaker never feeds back into dictation.)
+    val ensureListening: () -> Unit = {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            if (!listening) startListening()
         } else {
             micLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -241,6 +238,19 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
         is OfficeMeeting.State.Idle -> null
     }
     val meetingRunning = meetingState is OfficeMeeting.State.Running
+
+    // The mic follows the meeting: on when it starts, off when it ends (no button to press).
+    LaunchedEffect(meetingRunning) {
+        if (meetingRunning) {
+            ensureListening()
+        } else if (listening) {
+            listening = false
+            flushJob?.cancel()
+            transcriber.cancelTranscriptionSession()
+            speechBuffer = ""
+            interjection = ""
+        }
+    }
     val participants = remember(session?.participantIds) {
         session?.participantIds?.mapNotNull { id -> agents.firstOrNull { it.id == id } }.orEmpty()
     }
@@ -295,6 +305,9 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                     mutedIds = mutedAgents,
                     userListening = listening,
                     userLevel = if (listening) micLevel else 0f,
+                    inMeeting = session != null,
+                    userMuted = speakerPhase == "speaking",
+                    onTapUser = { OfficeMeeting.interrupt() },
                     onTapAgent = { a -> if (meetingRunning) askTarget = a else onOpenChat(a) },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -353,15 +366,17 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            FilledTonalButton(onClick = toggleListening, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-                                Icon(
-                                    if (listening) Icons.Outlined.MicOff else Icons.Outlined.Mic,
-                                    contentDescription = L.office.tapToSpeak,
-                                    tint = if (listening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(9.dp).clip(CircleShape).background(
+                                        if (listening && speakerPhase != "speaking") Color(0xFFE5484D) else muted
+                                    )
                                 )
-                                Spacer(Modifier.width(5.dp))
-                                Text(if (listening) L.office.listening else L.office.tapToSpeak, fontSize = 12.5.sp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (speakerPhase == "speaking") L.office.micPaused else L.office.micOn,
+                                    fontSize = 12.5.sp, color = muted, maxLines = 1
+                                )
                             }
                             Spacer(Modifier.width(8.dp))
                             OutlinedTextField(
@@ -625,6 +640,9 @@ private fun MeetTiles(
     mutedIds: Set<String>,
     userListening: Boolean,
     userLevel: Float = 0f,
+    inMeeting: Boolean = false,
+    userMuted: Boolean = false,
+    onTapUser: () -> Unit = {},
     onTapAgent: (RoleAgent) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -636,18 +654,24 @@ private fun MeetTiles(
                         MeetTile(
                             name = L.office.you, initials = null,
                             color = MaterialTheme.colorScheme.primary,
-                            speaking = userListening, thinking = false, muted = !userListening, isUser = true,
+                            speaking = userListening && !userMuted, thinking = false, muted = userMuted, isUser = true,
                             level = userLevel,
-                            onTap = {}, modifier = Modifier.weight(1f)
+                            onTap = onTapUser, modifier = Modifier.weight(1f)
                         )
                     } else {
+                        // In a meeting only the speaking agent's mic is live; everyone else listens.
+                        val effectiveMuted = if (inMeeting) {
+                            agent.id != currentSpeakerId || speakerPhase != "speaking" || agent.id in mutedIds
+                        } else {
+                            agent.id in mutedIds
+                        }
                         MeetTile(
                             name = agent.displayName.ifBlank { agent.name },
                             initials = initialsOf(agent),
                             color = agentColor(agent),
                             speaking = presenceOf(agent) == Presence.SPEAKING,
                             thinking = currentSpeakerId == agent.id && speakerPhase == "thinking",
-                            muted = agent.id in mutedIds, isUser = false,
+                            muted = effectiveMuted, isUser = false,
                             onTap = { onTapAgent(agent) }, modifier = Modifier.weight(1f)
                         )
                     }
