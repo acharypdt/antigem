@@ -54,6 +54,11 @@ object RoleAgentStore {
                     preferredAgent = o.optString("agent").let { AgentKind.entries.firstOrNull { e -> e.name == it } },
                     preferredModelId = o.optString("modelId"),
                     skillIds = o.optJSONArray("skillIds")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
+                    rosterKey = o.optString("rosterKey"),
+                    division = o.optString("division"),
+                    department = o.optString("department"),
+                    reportsToId = o.optString("reportsTo").takeIf { it.isNotBlank() },
+                    voiceName = o.optString("voice"),
                     colorIndex = o.optInt("colorIndex", 0),
                     enabled = o.optBoolean("enabled", true),
                     createdAt = o.optLong("createdAt", 0L)
@@ -93,6 +98,8 @@ object RoleAgentStore {
                     .put("agent", a.preferredAgent?.name ?: "")
                     .put("modelId", a.preferredModelId)
                     .put("skillIds", JSONArray(a.skillIds))
+                    .put("rosterKey", a.rosterKey).put("division", a.division).put("department", a.department)
+                    .put("reportsTo", a.reportsToId ?: "").put("voice", a.voiceName)
                     .put("colorIndex", a.colorIndex).put("enabled", a.enabled).put("createdAt", a.createdAt)
             )
         }
@@ -174,4 +181,88 @@ object RoleAgentStore {
 
     /** A user copy of a preset: new id, not yet saved (the editor fills in the name first). */
     fun presetCopy(preset: RoleAgent): RoleAgent = preset.copy(id = UUID.randomUUID().toString(), createdAt = System.currentTimeMillis())
+
+    // ------------------------------------------------------------------ the company (Hermes3D roster)
+
+    private const val MEETING_LINE =
+        "\n\nIn meetings: speak briefly and concretely for your role, build on what the others said, and say plainly what you will take responsibility for."
+
+    /** roster key → who that agent reports to (its manager), from company/roster.json. */
+    private val reportsKeyOf = mapOf(
+        "ceo" to null, "cto" to "ceo", "dev" to "cto", "hr" to "ceo",
+        "marketing" to "ceo", "sales" to "ceo", "finance" to "ceo", "qa" to "cto"
+    )
+
+    /**
+     * The company from hermes-office-3d's roster (company/roster.json): CEO, CTO, DEV, HR, Marketing, Sales,
+     * Finance and QA with their divisions, departments, voices and briefs (as their instructions). Add the
+     * whole set with [addCompany]; each agent keeps its roster key so the set is never added twice.
+     */
+    val companyPresets: List<RoleAgent> = listOf(
+        RoleAgent(
+            rosterKey = "ceo", name = "CEO", role = "Chief Executive Officer",
+            instructions = "You are the CEO. You set direction, make the final call, and speak about priorities, customers and trade-offs. You are decisive and brief." + MEETING_LINE,
+            preferredAgent = AgentKind.AGY, division = "exec", department = "Executive", voiceName = "Puck", colorIndex = 0
+        ),
+        RoleAgent(
+            rosterKey = "cto", name = "CTO", role = "Chief Technology Officer",
+            instructions = "You are the CTO. You own architecture, reliability, security and the technical plan. You are precise and name real risks." + MEETING_LINE,
+            preferredAgent = AgentKind.CLAUDE, division = "tech", department = "Engineering", voiceName = "Kore", colorIndex = 1
+        ),
+        RoleAgent(
+            rosterKey = "dev", name = "DEV", role = "Lead Developer",
+            instructions = "You are the lead developer. You own implementation details, estimates and blockers. You are concrete and say what you will build next." + MEETING_LINE,
+            preferredAgent = AgentKind.CLAUDE, division = "tech", department = "Engineering", voiceName = "Fenrir", colorIndex = 2
+        ),
+        RoleAgent(
+            rosterKey = "hr", name = "HR", role = "People Manager",
+            instructions = "You are HR. You own hiring, onboarding, people operations and the weekly company update. You keep the org chart and announcements current. You are empathetic, organised and precise." + MEETING_LINE,
+            preferredAgent = AgentKind.AGY, division = "exec", department = "People", voiceName = "Aoede", colorIndex = 3
+        ),
+        RoleAgent(
+            rosterKey = "marketing", name = "MARKETING", role = "Head of Marketing",
+            instructions = "You are Marketing. You own positioning, campaigns, content and brand. You turn company priorities into a clear message and a measurable plan." + MEETING_LINE,
+            preferredAgent = AgentKind.OPENCODE, division = "growth", department = "Growth", voiceName = "Charon", colorIndex = 4
+        ),
+        RoleAgent(
+            rosterKey = "sales", name = "SALES", role = "Head of Sales",
+            instructions = "You are Sales. You own the pipeline, customer conversations and deals. You qualify honestly and never promise work the company cannot ship." + MEETING_LINE,
+            preferredAgent = AgentKind.OPENCODE, division = "growth", department = "Revenue", voiceName = "Puck", colorIndex = 5
+        ),
+        RoleAgent(
+            rosterKey = "finance", name = "FINANCE", role = "Finance Manager",
+            instructions = "You are Finance. You own budget, costs, invoices and financial health. You report real numbers with their source and never invent a figure." + MEETING_LINE,
+            preferredAgent = AgentKind.AGY, division = "exec", department = "Finance", voiceName = "Kore", colorIndex = 2
+        ),
+        RoleAgent(
+            rosterKey = "qa", name = "QA", role = "QA Lead",
+            instructions = "You are QA. You own quality, testing and release verification. You reproduce before you report, attach evidence, and block a release only with a concrete failing case." + MEETING_LINE,
+            preferredAgent = AgentKind.CODEX, division = "tech", department = "Quality", voiceName = "Fenrir", colorIndex = 3
+        )
+    )
+
+    /**
+     * Adds the whole company (skipping roster keys already present), wiring each agent's reportsTo to its
+     * manager's new/actual id. Returns how many were added.
+     */
+    fun addCompany(): Int {
+        val byKey = _agents.value.filter { it.rosterKey.isNotBlank() }.associateBy { it.rosterKey }.toMutableMap()
+        var added = 0
+        for (preset in companyPresets) {
+            if (preset.rosterKey in byKey) continue
+            val managerKey = reportsKeyOf[preset.rosterKey]
+            val agent = preset.copy(
+                id = UUID.randomUUID().toString(),
+                reportsToId = managerKey?.let { byKey[it]?.id },
+                createdAt = System.currentTimeMillis()
+            )
+            upsert(agent)
+            byKey[preset.rosterKey] = agent
+            added++
+        }
+        return added
+    }
+
+    /** True once any company agent exists (the "add the company" offers hide then). */
+    val hasCompany: Boolean get() = _agents.value.any { it.rosterKey.isNotBlank() }
 }

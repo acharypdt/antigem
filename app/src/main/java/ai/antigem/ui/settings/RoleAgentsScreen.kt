@@ -1,10 +1,13 @@
 package ai.antigem.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -156,6 +159,33 @@ fun RoleAgentsScreen(onStartChat: (RoleAgent) -> Unit = {}) {
             PresetRow(p, onAdd = { editing = RoleAgentStore.presetCopy(p) })
             Spacer(Modifier.height(8.dp))
         }
+
+        // ----- the company (Hermes3D roster) -----
+        Spacer(Modifier.height(10.dp))
+        Text(L.settings.roleAgents.companyTitle, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(L.settings.roleAgents.companyHint, fontSize = 12.sp, color = muted)
+        Spacer(Modifier.height(10.dp))
+        if (RoleAgentStore.hasCompany) {
+            Text(L.settings.roleAgents.companyAdded, fontSize = 12.5.sp, color = muted)
+        } else {
+            Surface(
+                onClick = { RoleAgentStore.addCompany() },
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(L.settings.roleAgents.addCompany, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            RoleAgentStore.companyPresets.forEach { RoleChip(it.name) }
+                        }
+                    }
+                    Icon(Icons.Outlined.Add, null, tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
         Spacer(Modifier.height(24.dp))
     }
 
@@ -258,6 +288,18 @@ private fun RoleChip(label: String) {
 }
 
 @Composable
+private fun ReportsChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val c = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Text(
+        label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(c.copy(alpha = if (selected) 0.16f else 0.08f))
+            .border(1.dp, c.copy(alpha = 0.4f), RoundedCornerShape(50))
+            .clickable { onClick() }.padding(horizontal = 12.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
 private fun RoleAgentCard(agent: RoleAgent, onClick: () -> Unit, onToggle: (Boolean) -> Unit, onChat: () -> Unit) {
     Surface(
         onClick = onClick,
@@ -271,6 +313,10 @@ private fun RoleAgentCard(agent: RoleAgent, onClick: () -> Unit, onToggle: (Bool
                     agent.displayName.ifBlank { L.common.untitled },
                     fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
+                val deptLine = listOf(agent.division, agent.department).filter { it.isNotBlank() }.joinToString(" · ")
+                if (deptLine.isNotBlank()) {
+                    Text(deptLine, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     RoleChip(agent.preferredAgent?.let { kindLabel(it) } ?: L.settings.roleAgents.anyAgent)
@@ -318,6 +364,11 @@ private fun RoleAgentEditor(
     var name by remember { mutableStateOf(entry.name) }
     var role by remember { mutableStateOf(entry.role) }
     var instructions by remember { mutableStateOf(entry.instructions) }
+    var division by remember { mutableStateOf(entry.division) }
+    var department by remember { mutableStateOf(entry.department) }
+    var voiceName by remember { mutableStateOf(entry.voiceName) }
+    var reportsToId by remember { mutableStateOf(entry.reportsToId) }
+    val allAgents by RoleAgentStore.agents.collectAsState()
     var preferred by remember { mutableStateOf(entry.preferredAgent) }
     var enabled by remember { mutableStateOf(entry.enabled) }
     var pickedSkills by remember { mutableStateOf(entry.skillIds.toSet()) }
@@ -367,6 +418,37 @@ private fun RoleAgentEditor(
                     minLines = 4, maxLines = 12,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = division, onValueChange = { division = it }, singleLine = true,
+                        label = { Text(L.settings.roleAgents.division) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = department, onValueChange = { department = it }, singleLine = true,
+                        label = { Text(L.settings.roleAgents.department) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = voiceName, onValueChange = { voiceName = it }, singleLine = true,
+                    label = { Text(L.settings.roleAgents.voice) },
+                    supportingText = { Text(L.settings.roleAgents.voiceHint) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(L.settings.roleAgents.reportsTo, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ReportsChip(L.settings.roleAgents.none, reportsToId == null) { reportsToId = null }
+                    allAgents.filter { it.id != entry.id }.forEach { other ->
+                        ReportsChip(other.displayName.ifBlank { L.common.untitled }, reportsToId == other.id) { reportsToId = other.id }
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
                 Text(L.settings.roleAgents.runsOn, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 BackendOption(L.settings.roleAgents.anyAgent, preferred == null) { preferred = null }
@@ -427,6 +509,8 @@ private fun RoleAgentEditor(
                     onSave(
                         entry.copy(
                             name = name.trim(), role = role.trim(), instructions = instructions.trim(),
+                            division = division.trim(), department = department.trim(),
+                            voiceName = voiceName.trim(), reportsToId = reportsToId,
                             preferredAgent = preferred, skillIds = pickedSkills.toList(), enabled = enabled
                         )
                     )

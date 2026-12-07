@@ -75,6 +75,14 @@ private val palette = listOf(
 
 private fun agentColor(agent: RoleAgent): Color = palette[((agent.colorIndex % palette.size) + palette.size) % palette.size]
 
+/** Desk order on the floor and in the team list: exec first, then tech, then growth, then the rest. */
+private fun divisionOrder(division: String): Int = when (division.lowercase()) {
+    "exec" -> 0
+    "tech" -> 1
+    "growth" -> 2
+    else -> 3
+}
+
 private fun initialsOf(agent: RoleAgent): String {
     val words = agent.displayName.split(Regex("\\s+")).filter { it.isNotBlank() }
     return words.take(2).joinToString("") { it.first().uppercase() }.ifBlank { "AI" }
@@ -92,6 +100,15 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
     val vm = remember { ChatViewModelHolder.get(context.applicationContext as Application) }
     val scope = rememberCoroutineScope()
     val agents by RoleAgentStore.agents.collectAsState()
+    val sortedAgents = remember(agents) {
+        agents.sortedWith(
+            compareBy<RoleAgent>(
+                { divisionOrder(it.division) },
+                { it.department.lowercase() },
+                { it.name.lowercase() }
+            )
+        )
+    }
     val isStreaming by vm.isStreaming.collectAsState()
     val currentConv by vm.currentConversation.collectAsState()
     val jarvisTasks by JarvisTasks.tasks.collectAsState()
@@ -139,15 +156,17 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
         // ----- the floor -----
         Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
             if (agents.isEmpty()) {
-                Text(
-                    L.office.emptyOffice,
-                    fontSize = 13.5.sp, lineHeight = 19.sp, color = muted,
-                    modifier = Modifier.padding(20.dp)
-                )
+                Column(Modifier.padding(20.dp)) {
+                    Text(L.office.emptyOffice, fontSize = 13.5.sp, lineHeight = 19.sp, color = muted)
+                    Spacer(Modifier.height(12.dp))
+                    FilledTonalButton(onClick = { RoleAgentStore.addCompany() }) {
+                        Text(L.settings.roleAgents.addCompany, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             } else {
                 OfficeFloorCanvas(
-                    agents = agents,
-                    presence = agents.map { presenceOf(it) },
+                    agents = sortedAgents,
+                    presence = sortedAgents.map { presenceOf(it) },
                     participantIds = session?.participantIds.orEmpty(),
                     meetingActive = session != null,
                     onTapAgent = { id -> agents.firstOrNull { it.id == id }?.let { a -> if (!meetingRunning) onOpenChat(a) } },
@@ -260,11 +279,20 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
 
         // ----- the team -----
         Spacer(Modifier.height(16.dp))
-        Text(L.office.team, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
+            Text(L.office.team, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (!RoleAgentStore.hasCompany) {
+                TextButton(onClick = { RoleAgentStore.addCompany() }) { Text(L.settings.roleAgents.addCompany) }
+            }
+        }
         if (agents.isEmpty()) {
             Text(L.office.noAgents, fontSize = 12.5.sp, lineHeight = 17.sp, color = muted)
         }
-        agents.forEach { a ->
+        sortedAgents.groupBy { it.department.ifBlank { it.division } }.forEach { (dept, members) ->
+        if (dept.isNotBlank()) {
+            Text(dept, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = muted, modifier = Modifier.padding(bottom = 6.dp))
+        }
+        members.forEach { a ->
             val p = presenceOf(a)
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -275,6 +303,10 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(a.displayName.ifBlank { L.common.untitled }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        val deptLine = listOf(a.division, a.department).filter { it.isNotBlank() }.joinToString(" · ")
+                        if (deptLine.isNotBlank()) {
+                            Text(deptLine, fontSize = 11.sp, color = muted, maxLines = 1)
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(8.dp).clip(CircleShape).background(presenceColor.getValue(p)))
                             Spacer(Modifier.width(5.dp))
@@ -301,6 +333,7 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                 }
             }
             Spacer(Modifier.height(8.dp))
+            }
         }
 
         // ----- task board -----
@@ -478,6 +511,7 @@ private fun OfficeFloorCanvas(
     val tableTop = Color(0xFFB08968).copy(alpha = 0.85f)
     val labelColor = MaterialTheme.colorScheme.onSurface
     val mutedLabel = MaterialTheme.colorScheme.onSurfaceVariant
+    val orgLine = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
 
     // 0 = at desk, 1 = at the meeting table (animated per agent)
     val moves = remember(agents.map { it.id }) { agents.map { Animatable(0f) } }
@@ -553,6 +587,15 @@ private fun OfficeFloorCanvas(
             )
             DrawItem(pos.y, i) to pos
         }.sortedBy { it.first.depth }
+
+        // reporting lines: each agent linked to the desk of the manager it reports to
+        val posById = items.associate { agents[it.first.index].id to it.second }
+        items.forEach { (item, pos) ->
+            val managerId = agents[item.index].reportsToId
+            if (managerId != null) {
+                posById[managerId]?.let { mp -> drawLine(orgLine, pos, mp, strokeWidth = layout.tw * 0.035f) }
+            }
+        }
 
         items.forEach { (item, pos) ->
             val i = item.index

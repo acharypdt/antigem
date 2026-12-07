@@ -25,6 +25,16 @@ data class RoleAgent(
     val preferredModelId: String = "",
     /** Ids of the skills (in the preferred backend's skills folder) this role works with. */
     val skillIds: List<String> = emptyList(),
+    /** Hermes roster key when created from the company set ("ceo", "cto", "dev"...); blank for hand-made agents. */
+    val rosterKey: String = "",
+    /** Company division ("exec", "tech", "growth"...), from the Hermes3D roster when in the company set. */
+    val division: String = "",
+    /** Company department ("Engineering", "People"...), shown as the agent's group in the office. */
+    val department: String = "",
+    /** Another role agent (by id) this one reports to — the org chart's reporting line. */
+    val reportsToId: String? = null,
+    /** The voice this agent speaks with in meetings (a voice name, e.g. "Puck"); blank = default. */
+    val voiceName: String = "",
     /** Index into the tile palette (ui/office) so the role agent has its own colour in lists and meetings. */
     val colorIndex: Int = 0,
     val enabled: Boolean = true,
