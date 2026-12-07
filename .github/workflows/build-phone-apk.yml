@@ -16,6 +16,7 @@ on:
       - 'agy_ide_bridge/**'
       - 'scripts/build_all_apks.sh'
       - '.github/workflows/build-phone-apk.yml'
+      - '.github/debug.keystore'
 
 permissions:
   contents: read
@@ -57,6 +58,24 @@ jobs:
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
             yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
+
+      # One fixed debug key for every build (a plain debug keystore, passwords "android"):
+      # a fresh key per CI run forced an uninstall before each update; with the same key the APK
+      # updates in place and the app's Termux setup/data survives.
+      - name: Fixed debug signing key
+        run: |
+          mkdir -p ~/.android
+          cp .github/debug.keystore ~/.android/debug.keystore
+          rm -f ~/.android/debug.keystore.lock
+
+      # Every build gets a higher version_code (and the untagged 2.0.7 name, so checkVersionJson's
+      # already-released check passes): Android only updates an installed app to a higher versionCode.
+      - name: Bump version for this build
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          python3 -c "import json,os; p='version.json'; d=json.load(open(p)); d['version_code']=154+int(os.environ['RUN_NUMBER']); d['version_name']='2.0.7'; json.dump(d, open(p,'w'), indent=2)"
+          grep -m1 '"version_code"' version.json
 
       # Only the phone's build: arm64 debug with the chroot bridge (-Pchroot=true).
       - name: Build Phone Debug APK (arm64, chroot)
