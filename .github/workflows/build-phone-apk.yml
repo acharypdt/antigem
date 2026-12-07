@@ -16,7 +16,7 @@ on:
       - 'agy_ide_bridge/**'
       - 'scripts/build_all_apks.sh'
       - '.github/workflows/build-phone-apk.yml'
-      - '.github/debug.keystore'
+      - 'app/debug.keystore'
 
 permissions:
   contents: read
@@ -59,14 +59,8 @@ jobs:
             yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-      # One fixed debug key for every build (a plain debug keystore, passwords "android"):
-      # a fresh key per CI run forced an uninstall before each update; with the same key the APK
-      # updates in place and the app's Termux setup/data survives.
-      - name: Fixed debug signing key
-        run: |
-          mkdir -p ~/.android
-          cp .github/debug.keystore ~/.android/debug.keystore
-          rm -f ~/.android/debug.keystore.lock
+      # Signing: the debug build type uses the committed app/debug.keystore (signingConfigs.ciDebug in
+      # app/build.gradle.kts), so every build has the same certificate and updates install in place.
 
       # Every build gets a higher version_code (and the untagged 2.0.7 name, so checkVersionJson's
       # already-released check passes): Android only updates an installed app to a higher versionCode.
