@@ -1,6 +1,11 @@
 package ai.antigem.ui.office
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -23,6 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -45,6 +53,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ai.antigem.data.jarvis.AndroidSpeechTranscriber
 import ai.antigem.data.jarvis.JarvisTasks
 import ai.antigem.data.office.OfficeActionItem
 import ai.antigem.data.office.OfficeMeeting
@@ -55,6 +64,7 @@ import ai.antigem.ui.chat.ChatViewModelHolder
 import ai.antigem.ui.components.bouncyVerticalScroll
 import ai.antigem.i18n.L
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -113,10 +123,49 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
     val currentConv by vm.currentConversation.collectAsState()
     val jarvisTasks by JarvisTasks.tasks.collectAsState()
     val meetingState by OfficeMeeting.state.collectAsState()
+    val speakerPhase by OfficeMeeting.speakerPhase.collectAsState()
     val taskBoard by OfficeTasks.tasks.collectAsState()
     var showStart by remember { mutableStateOf(false) }
     var askTarget by remember { mutableStateOf<RoleAgent?>(null) }
     var interjection by remember { mutableStateOf("") }
+    var meetView by remember { mutableStateOf(false) }
+    var mutedAgents by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var listening by remember { mutableStateOf(false) }
+    var voiceHint by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(mutedAgents) { OfficeMeeting.setMuted(mutedAgents) }
+    val transcriber = remember {
+        AndroidSpeechTranscriber(context.applicationContext) { Locale.getDefault().toLanguageTag() }
+    }
+    DisposableEffect(Unit) { onDispose { transcriber.cancelTranscriptionSession() } }
+    val startListening: () -> Unit = {
+        listening = true
+        voiceHint = null
+        transcriber.startTranscriptionSession(
+            scope,
+            onPartialText = { interjection = it },
+            onFinalText = { final ->
+                listening = false
+                if (final.isNotBlank()) OfficeMeeting.say(final)
+            },
+            onError = {
+                listening = false
+                voiceHint = L.office.voiceNotAvailable
+            }
+        )
+    }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startListening() else voiceHint = L.office.voiceNotAvailable
+    }
+    val toggleListening: () -> Unit = {
+        if (listening) {
+            transcriber.cancelTranscriptionSession()
+            listening = false
+        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startListening()
+        } else {
+            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
     val session = when (val s = meetingState) {
@@ -131,7 +180,9 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
 
     fun presenceOf(agent: RoleAgent): Presence {
         if (!agent.enabled) return Presence.OFFLINE
-        if (meetingRunning && session?.currentSpeakerId == agent.id) return Presence.SPEAKING
+        if (meetingRunning && session?.currentSpeakerId == agent.id) {
+            return if (speakerPhase == "speaking") Presence.SPEAKING else Presence.FOCUSED
+        }
         val onItsChat = currentConv != null &&
             RoleAgentStore.roleIdForChat(currentConv?.id) == agent.id && isStreaming
         val jarvisWorking = agent.preferredAgent != null &&
@@ -154,7 +205,11 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
         }
         Spacer(Modifier.height(14.dp))
 
-        // ----- the floor -----
+        // ----- floor or meet view -----
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+            ViewChip(L.office.floorView, !meetView) { meetView = false }
+            ViewChip(L.office.meetView, meetView) { meetView = true }
+        }
         Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
             if (agents.isEmpty()) {
                 Column(Modifier.padding(20.dp)) {
@@ -164,6 +219,17 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                         Text(L.settings.roleAgents.addCompany, fontWeight = FontWeight.SemiBold)
                     }
                 }
+            } else if (meetView) {
+                MeetTiles(
+                    agents = if (session != null) participants else sortedAgents,
+                    presenceOf = { presenceOf(it) },
+                    speakerPhase = speakerPhase,
+                    currentSpeakerId = session?.currentSpeakerId,
+                    mutedIds = mutedAgents,
+                    userListening = listening,
+                    onTapAgent = { a -> if (meetingRunning) askTarget = a else onOpenChat(a) },
+                    modifier = Modifier.fillMaxWidth()
+                )
             } else {
                 OfficeFloorCanvas(
                     agents = sortedAgents,
@@ -219,6 +285,17 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            FilledTonalButton(onClick = toggleListening, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                                Icon(
+                                    if (listening) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                                    contentDescription = L.office.tapToSpeak,
+                                    tint = if (listening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (listening) L.office.listening else L.office.tapToSpeak, fontSize = 12.5.sp)
+                            }
+                            Spacer(Modifier.width(8.dp))
                             OutlinedTextField(
                                 value = interjection, onValueChange = { interjection = it },
                                 placeholder = { Text(L.office.saySomething) },
@@ -234,6 +311,10 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                                 Spacer(Modifier.width(5.dp))
                                 Text(L.common.send)
                             }
+                        }
+                        voiceHint?.let { hint ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(hint, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -327,6 +408,17 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                                 fontSize = 11.5.sp, color = muted
                             )
                         }
+                    }
+                    IconButton(onClick = {
+                        mutedAgents = if (a.id in mutedAgents) mutedAgents - a.id else mutedAgents + a.id
+                    }) {
+                        val muted = a.id in mutedAgents
+                        Icon(
+                            if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                            contentDescription = null,
+                            tint = if (muted) MaterialTheme.colorScheme.error else muted,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                     FilledTonalButton(
                         onClick = { onOpenChat(a) },
@@ -442,6 +534,112 @@ private fun AskAgentDialog(agent: RoleAgent, onDismiss: () -> Unit, onAsk: (Stri
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(L.common.cancel) } }
     )
+}
+
+@Composable
+private fun ViewChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val c = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Text(
+        label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = c,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(c.copy(alpha = if (selected) 0.16f else 0.08f))
+            .border(1.dp, c.copy(alpha = 0.4f), RoundedCornerShape(50))
+            .clickable { onClick() }.padding(horizontal = 14.dp, vertical = 7.dp)
+    )
+}
+
+/** Google-Meet-style tile grid: your tile first, then every agent; the current speaker is ringed green. */
+@Composable
+private fun MeetTiles(
+    agents: List<RoleAgent>,
+    presenceOf: (RoleAgent) -> Presence,
+    speakerPhase: String,
+    currentSpeakerId: String?,
+    mutedIds: Set<String>,
+    userListening: Boolean,
+    onTapAgent: (RoleAgent) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        (listOf<RoleAgent?>(null) + agents).chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                row.forEach { agent ->
+                    if (agent == null) {
+                        MeetTile(
+                            name = L.office.you, initials = null,
+                            color = MaterialTheme.colorScheme.primary,
+                            speaking = userListening, thinking = false, muted = !userListening, isUser = true,
+                            onTap = {}, modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        MeetTile(
+                            name = agent.displayName.ifBlank { agent.name },
+                            initials = initialsOf(agent),
+                            color = agentColor(agent),
+                            speaking = presenceOf(agent) == Presence.SPEAKING,
+                            thinking = currentSpeakerId == agent.id && speakerPhase == "thinking",
+                            muted = agent.id in mutedIds, isUser = false,
+                            onTap = { onTapAgent(agent) }, modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeetTile(
+    name: String,
+    initials: String?,
+    color: Color,
+    speaking: Boolean,
+    thinking: Boolean,
+    muted: Boolean,
+    isUser: Boolean,
+    onTap: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val borderColor = when {
+        speaking -> Color(0xFF34C759)
+        thinking -> MaterialTheme.colorScheme.primary
+        else -> null
+    }
+    Surface(
+        onClick = onTap,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = borderColor?.let { androidx.compose.foundation.BorderStroke(2.dp, it) },
+        modifier = modifier.aspectRatio(1.35f)
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.size(54.dp).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
+                    if (isUser) {
+                        Icon(Icons.Outlined.Person, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                    } else {
+                        Text(initials ?: "?", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (thinking) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(L.office.thinking, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Row(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
+                Icon(
+                    if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                    contentDescription = null,
+                    tint = if (muted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
 }
 
 @Composable

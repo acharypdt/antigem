@@ -23,6 +23,7 @@ class OfficeActivity : ComponentActivity() {
         // Idempotent (guarded inside); MainActivity normally did these already, this covers a cold start here.
         ai.antigem.data.office.RoleAgentStore.init(this)
         ai.antigem.data.office.OfficeTasks.init(this)
+        ai.antigem.data.office.MeetingVoice.init(this)
         ai.antigem.data.context.GlobalContext.init(this)
         setContent {
             ai.antigem.theme.GeminiTheme {

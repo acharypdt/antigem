@@ -121,6 +121,18 @@ object OfficeMeeting {
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
 
+    /** What the current speaker is doing right now: "" (silent), "thinking" (model replying) or "speaking" (voice playing). */
+    private val _speakerPhase = MutableStateFlow("")
+    val speakerPhase: StateFlow<String> = _speakerPhase.asStateFlow()
+
+    /** Agents the user muted in the meeting: they still write in the transcript, just without voice. */
+    @Volatile
+    private var mutedIds: Set<String> = emptySet()
+
+    fun setMuted(ids: Set<String>) {
+        mutedIds = ids
+    }
+
     /** What the user types into a running meeting; drained into the transcript before the next turn. */
     private val pendingUser = mutableListOf<String>()
     /** Direct questions per agent id; that agent speaks next. */
@@ -165,6 +177,7 @@ object OfficeMeeting {
     /** Stop the current speaker right now (its partial reply is kept) and move the meeting on. */
     fun interrupt() {
         currentVm?.stopStreaming()
+        MeetingVoice.stop()
     }
 
     /** Ends the meeting now (transcript kept in Done without minutes generation). */
@@ -172,6 +185,8 @@ object OfficeMeeting {
         val s = _state.value as? State.Running ?: return
         job?.cancel()
         job = null
+        MeetingVoice.stop()
+        _speakerPhase.value = ""
         synchronized(pendingTargeted) { pendingTargeted.clear() }
         _state.value = State.Done(s.session, summary = "", decisions = emptyList())
     }
@@ -233,14 +248,22 @@ object OfficeMeeting {
                 _state.value = State.Running(
                     current.copy(currentSpeakerId = speaker.id, round = turns / participants.size.coerceAtLeast(1) + 1)
                 )
+                _speakerPhase.value = "thinking"
                 val text = turn(vm, speaker, current, targeted?.second)
                 turns++
+                _speakerPhase.value = ""
                 if (text.isNotBlank()) {
                     current = current.copy(
                         transcript = current.transcript + Msg(speaker.id, speaker.displayName.ifBlank { "Agent" }, text),
                         currentSpeakerId = null
                     )
                     _state.value = State.Running(current)
+                    // Speak it out loud (unless the user muted this agent): the meeting is heard, not just read.
+                    if (speaker.id !in mutedIds) {
+                        _speakerPhase.value = "speaking"
+                        MeetingVoice.speak(text, speaker.voiceName)
+                        _speakerPhase.value = ""
+                    }
                     // Handed to a colleague with "@Name"? They speak next.
                     for (mid in mentionsOf(text, speaker, participants).asReversed()) queue.addFirst(mid)
                 }
@@ -265,6 +288,7 @@ object OfficeMeeting {
         } catch (e: Exception) {
             _state.value = State.Done(current, summary = "", decisions = emptyList())
         } finally {
+            _speakerPhase.value = ""
             currentVm = null
             job = null
         }
