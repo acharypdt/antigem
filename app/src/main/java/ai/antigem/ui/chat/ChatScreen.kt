@@ -341,7 +341,6 @@ fun ChatScreen(
     // null where that screen doesn't exist (the floating chat window): its header icon is then hidden
     onNavigateToNotes: (() -> Unit)? = null,
     onNavigateToFiles: (() -> Unit)? = null,
-    onNavigateToOffice: (() -> Unit)? = null,
     // Y (root px) where the bottom input area starts, including the jump-to-top/bottom button that floats just above
     // it; the floating app switcher keeps above it while the keyboard is open. null while the text box is expanded over
     // the screen: the switcher then stays where the user put it, like on screens without an input box
@@ -1872,9 +1871,6 @@ fun ChatScreen(
                 onSearchQueryChange = { query ->
                     viewModel.searchConversations(query)
                 },
-                // direct pass-through (no nested lambda here: one inside this huge drawer lambda tripped
-                // D8 desugaring into a VerifyError on Android 16 — the drawer stays as-is behind the office)
-                onOpenOffice = onNavigateToOffice,
                 authInfo = agyAuthInfo,
                 isAuthBusy = isAuthBusy,
                 onLogin = {

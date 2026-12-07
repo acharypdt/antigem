@@ -133,8 +133,6 @@ fun ChatHistoryDrawer(
     onOpenThemes: (() -> Unit)? = null,
     /** Connect to PC's button next to Themes (only while the feature is on; null hides it). */
     pcButton: (@Composable () -> Unit)? = null,
-    /** The virtual office button next to Themes (null where that screen doesn't exist). */
-    onOpenOffice: (() -> Unit)? = null,
     onLogin: () -> Unit = {},
     onLogout: () -> Unit = {},
     onCheckAuth: () -> Unit = {},
@@ -1302,21 +1300,24 @@ fun ChatHistoryDrawer(
                     }
                 }
 
-                // Virtual office: the role agents at their desks, and their meetings
-                if (onOpenOffice != null) {
-                    Surface(
-                        onClick = onOpenOffice,
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Transparent,
-                        modifier = Modifier.padding(end = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Groups,
-                            contentDescription = L.office.title,
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                            modifier = Modifier.padding(8.dp).size(20.dp)
+                // Virtual office: its own activity (like Mini Apps below), so ChatScreen stays untouched
+                val officeContext = androidx.compose.ui.platform.LocalContext.current
+                Surface(
+                    onClick = {
+                        officeContext.startActivity(
+                            android.content.Intent(officeContext, ai.antigem.ui.office.OfficeActivity::class.java)
                         )
-                    }
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.Transparent,
+                    modifier = Modifier.padding(end = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Groups,
+                        contentDescription = L.office.title,
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(8.dp).size(20.dp)
+                    )
                 }
 
                 // Mini Apps: the grid of on-device apps in ~/mini-apps
