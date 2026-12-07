@@ -65,10 +65,13 @@ object MeetingVoice {
     }
 
     /** The agent's character from its roster voice name: online language + playback pitch. */
-    private fun langFor(voiceName: String): String =
-        if (abs(voiceName.hashCode()) % 2 == 0) "en" else "en-GB"
+    private fun langFor(voiceName: String): String = when (abs(voiceName.hashCode()) % 3) {
+        0 -> "en"
+        1 -> "en-GB"
+        else -> "en-AU"
+    }
 
-    private fun pitchFor(voiceName: String): Float = 0.92f + (abs(voiceName.hashCode()) % 18) / 100f
+    private fun pitchFor(voiceName: String): Float = 0.88f + (abs(voiceName.hashCode()) % 24) / 100f
 
     /** Markdown/URLs out, whitespace collapsed — what a person would actually say. */
     private fun cleanForSpeech(raw: String): String {

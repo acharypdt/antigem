@@ -122,6 +122,10 @@ object OfficeMeeting {
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
 
+    /** The sentence the current speaker is saying out loud right now (echo guard for the open mic). */
+    private val _lastSpoken = MutableStateFlow("")
+    val lastSpoken: StateFlow<String> = _lastSpoken.asStateFlow()
+
     /** What the current speaker is doing right now: "" (silent), "thinking" (model replying) or "speaking" (voice playing). */
     private val _speakerPhase = MutableStateFlow("")
     val speakerPhase: StateFlow<String> = _speakerPhase.asStateFlow()
@@ -368,7 +372,7 @@ object OfficeMeeting {
                 "\nYou are the first to speak. Open with your role's view on this topic.\n"
             } else {
                 "\nSo far in this meeting:\n" +
-                    session.transcript.takeLast(8).joinToString("\n") { "${it.speakerName}: ${it.text.take(500)}" } +
+                    session.transcript.takeLast(12).joinToString("\n") { "${it.speakerName}: ${it.text.take(400)}" } +
                     "\n\nNow it is your turn. Speak in your role, build on what was said, " +
                     "add what only your role would know, and disagree openly when your role would. " +
                     "Speak like a person talking in a meeting: 1–3 short, natural sentences " +
@@ -410,6 +414,7 @@ object OfficeMeeting {
                     spokenUpTo = upTo
                     if (chunk.isNotBlank()) {
                         _speakerPhase.value = "speaking"
+                        _lastSpoken.value = chunk
                         MeetingVoice.speak(chunk, speaker.voiceName)
                         _speakerPhase.value = if (vm.isStreaming.value) "thinking" else ""
                     }
@@ -426,6 +431,7 @@ object OfficeMeeting {
             val tail = lastContent.substring(spokenUpTo).trim()
             if (tail.isNotBlank()) {
                 _speakerPhase.value = "speaking"
+                _lastSpoken.value = tail
                 MeetingVoice.speak(tail, speaker.voiceName)
             }
         }

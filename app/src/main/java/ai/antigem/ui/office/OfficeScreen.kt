@@ -188,6 +188,17 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
             flushSpeech()
         }
     }
+    // True when the mic only heard the agent's own voice through the speaker (echo, not the user).
+    fun isEchoOfAgentSpeech(heard: String): Boolean {
+        val spoken = OfficeMeeting.lastSpoken.value.lowercase()
+        if (spoken.isBlank()) return false
+        val heardWords = heard.lowercase().split(Regex("[^\\p{L}0-9]+")).filter { it.length > 2 }.toSet()
+        if (heardWords.isEmpty()) return false
+        val spokenWords = spoken.split(Regex("[^\\p{L}0-9]+")).filter { it.length > 2 }.toSet()
+        if (spokenWords.isEmpty()) return false
+        return heardWords.count { it in spokenWords }.toFloat() / heardWords.size > 0.45f
+    }
+
     val startListening: () -> Unit = {
         // Barge-in: speaking up while an agent talks stops it and takes the floor.
         OfficeMeeting.interrupt()
@@ -196,13 +207,21 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
         transcriber.startTranscriptionSession(
             scope,
             onPartialText = { partial ->
-                interjection = listOf(speechBuffer, partial).filter { it.isNotBlank() }.joinToString(" ")
+                if (speakerPhase != "speaking") {
+                    interjection = listOf(speechBuffer, partial).filter { it.isNotBlank() }.joinToString(" ")
+                }
             },
             onFinalText = { final ->
                 if (final.isNotBlank()) {
-                    speechBuffer = listOf(speechBuffer, final.trim()).filter { it.isNotBlank() }.joinToString(" ")
-                    interjection = speechBuffer
-                    scheduleFlush()
+                    if (speakerPhase == "speaking" && isEchoOfAgentSpeech(final)) {
+                        // the mic heard the agent's own voice through the speaker — ignore it
+                    } else {
+                        // genuine speech (a barge-in while an agent talks counts too)
+                        if (speakerPhase == "speaking") OfficeMeeting.interrupt()
+                        speechBuffer = listOf(speechBuffer, final.trim()).filter { it.isNotBlank() }.joinToString(" ")
+                        interjection = speechBuffer
+                        scheduleFlush()
+                    }
                 }
             },
             onError = {
@@ -214,8 +233,8 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startListening() else voiceHint = L.office.voiceNotAvailable
     }
-    // No mic button: the user's mic opens automatically with the meeting and stays open.
-    // (It pauses by itself while an agent speaks, so the speaker never feeds back into dictation.)
+    // No mic button: the user's mic opens automatically with the meeting and stays open the whole time.
+    // While an agent speaks, transcripts of the agent's own voice are filtered out as echo instead.
     val ensureListening: () -> Unit = {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             if (!listening) startListening()
@@ -224,13 +243,6 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
         }
     }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-
-    // While an agent's voice plays, pause the mic so the speaker doesn't feed back into dictation.
-    LaunchedEffect(speakerPhase, listening) {
-        if (!listening) return@LaunchedEffect
-        if (speakerPhase == "speaking") transcriber.pauseTranscriptionSession()
-        else transcriber.resumeTranscriptionSession()
-    }
 
     val session = when (val s = meetingState) {
         is OfficeMeeting.State.Running -> s.session
@@ -242,6 +254,7 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
     // The mic follows the meeting: on when it starts, off when it ends (no button to press).
     LaunchedEffect(meetingRunning) {
         if (meetingRunning) {
+            meetView = true
             ensureListening()
         } else if (listening) {
             listening = false
@@ -306,7 +319,7 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                     userListening = listening,
                     userLevel = if (listening) micLevel else 0f,
                     inMeeting = session != null,
-                    userMuted = speakerPhase == "speaking",
+                    userMuted = !listening,
                     onTapUser = { OfficeMeeting.interrupt() },
                     onTapAgent = { a -> if (meetingRunning) askTarget = a else onOpenChat(a) },
                     modifier = Modifier.fillMaxWidth()
@@ -369,12 +382,12 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
                                     Modifier.size(9.dp).clip(CircleShape).background(
-                                        if (listening && speakerPhase != "speaking") Color(0xFFE5484D) else muted
+                                        if (listening) Color(0xFFE5484D) else muted
                                     )
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    if (speakerPhase == "speaking") L.office.micPaused else L.office.micOn,
+                                    L.office.micOn,
                                     fontSize = 12.5.sp, color = muted, maxLines = 1
                                 )
                             }
