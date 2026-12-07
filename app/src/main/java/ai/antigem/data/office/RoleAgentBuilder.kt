@@ -99,6 +99,8 @@ object RoleAgentBuilder {
             builderChatId?.let { vm.deleteConversation(it) }
             _state.value = State.Done(agent)
         } catch (e: CancellationException) {
+            // Screen gone / cancelled: reset so the next open doesn't show a forever-spinner.
+            _state.value = State.Idle
             throw e
         } catch (e: Exception) {
             _state.value = State.Failed("AI se agent design nahi ho paya. Dobara koshish karo.")

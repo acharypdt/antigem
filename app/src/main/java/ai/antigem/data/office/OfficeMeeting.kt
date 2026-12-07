@@ -140,6 +140,11 @@ object OfficeMeeting {
     private val pendingTargeted = mutableMapOf<String, MutableList<String>>()
 
     private var job: Job? = null
+
+    /** The meeting runs here, not on the screen's scope: closing the office must not kill (or strand) it. */
+    private val meetingScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate
+    )
     @Volatile
     private var currentVm: ChatViewModel? = null
 
@@ -159,7 +164,7 @@ object OfficeMeeting {
         val host = hostOf(participants)
         val session = Session(topic = topic.trim(), participantIds = participants.map { it.id }, hostId = host.id)
         _state.value = State.Running(session)
-        job = scope.launch { runMeeting(vm, session, participants, host) }
+        job = meetingScope.launch { runMeeting(vm, session, participants, host) }
     }
 
     /** The user's line in a running meeting (spoken next, before the following agent turn). */
@@ -303,9 +308,10 @@ object OfficeMeeting {
     private suspend fun createMeetingChats(vm: ChatViewModel, participants: List<RoleAgent>): MutableMap<String, String> {
         val chats = mutableMapOf<String, String>()
         for (p in participants) {
+            val before = vm.currentConversation.value?.id
             vm.startChatWithRoleAgent(p)
             val id = withTimeoutOrNull(8_000) {
-                vm.currentConversation.first { !it?.id.isNullOrBlank() }
+                vm.currentConversation.first { conv -> !conv?.id.isNullOrBlank() && conv.id != before }
             }?.id
             if (!id.isNullOrBlank()) chats[p.id] = id
         }
@@ -321,8 +327,11 @@ object OfficeMeeting {
             vm.selectConversation(known, kindFor(vm, agent))
             return known
         }
+        val before = vm.currentConversation.value?.id
         vm.startChatWithRoleAgent(agent)
-        val id = withTimeoutOrNull(8_000) { vm.currentConversation.first { !it?.id.isNullOrBlank() } }?.id
+        val id = withTimeoutOrNull(8_000) {
+            vm.currentConversation.first { conv -> !conv?.id.isNullOrBlank() && conv.id != before }
+        }?.id
         if (!id.isNullOrBlank()) chatIdByAgent[agent.id] = id
         return id
     }
@@ -369,6 +378,11 @@ object OfficeMeeting {
                 RoleAgentStore.byId(id)?.displayName?.ifBlank { RoleAgentStore.byId(id)?.name.orEmpty() } ?: id
             }}. " +
             "If you want a specific participant to answer or do something, end your reply with \"@Name: what you need from them\" — they will speak next."
+        // Let the selected chat finish loading, then remember its existing replies: only a reply
+        // created after this send counts as this turn's answer (persistent chats keep old ones).
+        withTimeoutOrNull(5_000) { vm.isLoadingConversation.first { !it } }
+        val baselineIds = vm.messages.value
+            .filter { it.role == MessageRole.ASSISTANT }.map { it.id }.toSet()
         turnInterrupted = false
         _speakerPhase.value = "thinking"
         vm.sendMessage(PromptExpansion.hidden(guide))
@@ -379,7 +393,9 @@ object OfficeMeeting {
         var started = false
         var elapsedMs = 0L
         while (elapsedMs < 300_000) {
-            val content = vm.messages.value.lastOrNull { it.role == MessageRole.ASSISTANT }?.content.orEmpty()
+            val content = vm.messages.value.lastOrNull {
+                it.role == MessageRole.ASSISTANT && it.id !in baselineIds
+            }?.content ?: lastContent
             if (content != lastContent) {
                 lastContent = content
                 idlePolls = 0
@@ -447,8 +463,10 @@ object OfficeMeeting {
             "\n\n[Office task from a meeting: from the app, not written by the user.]\n" +
             "Your task: $title\n\nDo this task now in this chat (use your tools and files when the task needs them). " +
             "When you are done, reply with a short report: what you did, what you verified, and anything unfinished or blocked."
+        withTimeoutOrNull(5_000) { vm.isLoadingConversation.first { !it } }
+        val baselineIds = baselineAssistantIds(vm)
         vm.sendMessage(PromptExpansion.hidden(guide))
-        val reply = awaitReply(vm, endTimeoutMs = 600_000)
+        val reply = awaitReply(vm, endTimeoutMs = 600_000, baselineIds = baselineIds)
         return reply.trim()
     }
 
@@ -467,8 +485,10 @@ object OfficeMeeting {
             "{\"summary\": \"2-3 sentences: what was discussed and decided\", " +
             "\"decisions\": [\"one line per decision\"], " +
             "\"actionItems\": [{\"title\": \"concrete next step\", \"assignee\": \"<participant name from: $names>\"}]}"
+        withTimeoutOrNull(5_000) { vm.isLoadingConversation.first { !it } }
+        val baselineIds = baselineAssistantIds(vm)
         vm.sendMessage(PromptExpansion.hidden(guide))
-        val reply = awaitReply(vm)
+        val reply = awaitReply(vm, baselineIds = baselineIds)
 
         val start = reply.indexOf('{')
         val end = reply.lastIndexOf('}')
@@ -489,10 +509,32 @@ object OfficeMeeting {
         return Triple(summary, decisions, items)
     }
 
-    /** Waits for the active chat's reply to finish streaming and returns its last assistant text. */
-    private suspend fun awaitReply(vm: ChatViewModel, endTimeoutMs: Long = 240_000): String {
-        withTimeoutOrNull(90_000) { vm.isStreaming.first { it } }
-        withTimeoutOrNull(endTimeoutMs) { vm.isStreaming.first { !it } }
-        return vm.messages.value.lastOrNull { it.role == MessageRole.ASSISTANT }?.content.orEmpty()
+    /**
+     * Waits for a NEW reply (not in [baselineIds]) to finish streaming and returns its text.
+     * Poll-based so a reply that never starts (backend error) fails fast instead of hanging.
+     */
+    private suspend fun awaitReply(
+        vm: ChatViewModel, endTimeoutMs: Long = 240_000, baselineIds: Set<String> = emptySet()
+    ): String {
+        var started = false
+        var elapsedMs = 0L
+        var last = ""
+        var idlePolls = 0
+        while (elapsedMs < endTimeoutMs) {
+            val content = vm.messages.value.lastOrNull {
+                it.role == MessageRole.ASSISTANT && it.id !in baselineIds
+            }?.content.orEmpty()
+            if (content != last) { last = content; idlePolls = 0 } else idlePolls++
+            if (vm.isStreaming.value) started = true
+            if (started && !vm.isStreaming.value && idlePolls >= 4) break
+            if (!started && elapsedMs > 90_000) break
+            delay(250)
+            elapsedMs += 250
+        }
+        return last
     }
+
+    /** Assistant message ids currently in the active chat (the baseline for [awaitReply]). */
+    private fun baselineAssistantIds(vm: ChatViewModel): Set<String> =
+        vm.messages.value.filter { it.role == MessageRole.ASSISTANT }.map { it.id }.toSet()
 }

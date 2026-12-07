@@ -34,6 +34,8 @@ object MeetingVoice {
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     @Volatile
     private var onlineDone: CompletableDeferred<Unit>? = null
+    @Volatile
+    private var stopped = false
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -88,16 +90,37 @@ object MeetingVoice {
         val sentences = t.split(Regex("(?<=[.!?])\\s+")).map { it.trim() }.filter { it.isNotBlank() }
         val out = mutableListOf<String>()
         var cur = ""
-        for (s in sentences) {
-            val joined = if (cur.isBlank()) s else "$cur $s"
-            if (joined.length <= maxChunk) {
-                cur = joined
-            } else {
-                if (cur.isNotBlank()) out += cur
-                cur = s.take(maxChunk)
+        fun flush() {
+            if (cur.isNotBlank()) {
+                out += cur
+                cur = ""
             }
         }
-        if (cur.isNotBlank()) out += cur
+        for (sentence in sentences) {
+            if (sentence.length > maxChunk) {
+                flush()
+                var part = ""
+                for (word in sentence.split(" ")) {
+                    val joined = if (part.isBlank()) word else "$part $word"
+                    if (joined.length <= maxChunk) {
+                        part = joined
+                    } else {
+                        if (part.isNotBlank()) out += part
+                        part = word.take(maxChunk)
+                    }
+                }
+                cur = part
+            } else {
+                val joined = if (cur.isBlank()) sentence else "$cur $sentence"
+                if (joined.length <= maxChunk) {
+                    cur = joined
+                } else {
+                    flush()
+                    cur = sentence
+                }
+            }
+        }
+        flush()
         return out.ifEmpty { listOf(t.take(maxChunk)) }
     }
 
@@ -198,20 +221,29 @@ object MeetingVoice {
         val lang = langFor(voiceName)
         val pitch = pitchFor(voiceName)
         val speed = speedFor(voiceName)
+        stopped = false
+        val chunks = chunksOf(text)
+        var spokenChunks = 0
         var onlineOk = true
-        for (chunk in chunksOf(text)) {
+        for ((index, chunk) in chunks.withIndex()) {
+            if (stopped) return true
             val bytes = withContext(Dispatchers.IO) { downloadChunk(chunk, lang, speed) }
             if (bytes == null || !playBytes(bytes, pitch)) {
                 onlineOk = false
+                spokenChunks = index
                 break
             }
+            spokenChunks = index + 1
         }
-        if (onlineOk) return true
-        return speakOnDevice(text, voiceName)
+        if (onlineOk || stopped) return true
+        // Only the part that never got spoken goes to the device voice (no repeats).
+        val remaining = chunks.drop(spokenChunks).joinToString(" ")
+        return remaining.isBlank() || speakOnDevice(remaining, voiceName)
     }
 
     /** Stops whatever is being spoken right now (the waiters complete so the meeting moves on). */
     fun stop() {
+        stopped = true
         try {
             player?.stop()
         } catch (_: Exception) {
