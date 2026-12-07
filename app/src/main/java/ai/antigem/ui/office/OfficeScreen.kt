@@ -142,6 +142,10 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
     // Spoken sentences collect here and go to the meeting as one line after a pause (like a person
     // finishing a thought), instead of fragment-by-fragment dictation. Naming an agent ("DEV, ...")
     // routes the line straight to that agent, like speaking to someone in the room.
+    val hindiAliases = mapOf(
+        "ceo" to listOf("सीईओ"), "cto" to listOf("सीटीओ"), "dev" to listOf("डेव"),
+        "hr" to listOf("एचआर"), "qa" to listOf("क्यूए")
+    )
     var speechBuffer by remember { mutableStateOf("") }
     var flushJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val flushSpeech: () -> Unit = {
@@ -152,11 +156,12 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
             if (OfficeMeeting.isRunning) {
                 val lower = text.lowercase()
                 val addressed = sortedAgents.filter { it.enabled }.mapNotNull { agent ->
-                    val tokens = listOf(
+                    val tokens = (listOf(
                         agent.name,
                         agent.displayName.substringBefore("—").trim(),
                         agent.role.substringBefore(" ").trim()
-                    ).filter { it.length >= 2 }.distinctBy { it.lowercase() }
+                    ) + hindiAliases[agent.rosterKey].orEmpty())
+                        .filter { it.length >= 2 }.distinctBy { it.lowercase() }
                     val token = tokens.firstOrNull { lower.startsWith(it.lowercase()) } ?: return@mapNotNull null
                     agent to token
                 }.maxByOrNull { it.second.length }
@@ -222,6 +227,13 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
         }
     }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+
+    // While an agent's voice plays, pause the mic so the speaker doesn't feed back into dictation.
+    LaunchedEffect(speakerPhase, listening) {
+        if (!listening) return@LaunchedEffect
+        if (speakerPhase == "speaking") transcriber.pauseTranscriptionSession()
+        else transcriber.resumeTranscriptionSession()
+    }
 
     val session = when (val s = meetingState) {
         is OfficeMeeting.State.Running -> s.session

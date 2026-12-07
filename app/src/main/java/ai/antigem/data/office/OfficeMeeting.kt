@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -176,6 +177,7 @@ object OfficeMeeting {
 
     /** Stop the current speaker right now (its partial reply is kept) and move the meeting on. */
     fun interrupt() {
+        turnInterrupted = true
         currentVm?.stopStreaming()
         MeetingVoice.stop()
     }
@@ -236,6 +238,12 @@ object OfficeMeeting {
         var current = session
         try {
             val byId = participants.associateBy { it.id }
+            // One persistent chat per participant for the whole meeting: fast turns, and each agent
+            // keeps its own thread (its earlier statements stay in its own context).
+            _state.value = State.Running(current.copy(currentSpeakerId = host.id))
+            _speakerPhase.value = "thinking"
+            val chatIdByAgent = createMeetingChats(vm, participants)
+            _speakerPhase.value = ""
             val order = listOf(host) + participants.filter { it.id != host.id }
             val queue = ArrayDeque<String>()
             repeat(2) { order.forEach { queue.addLast(it.id) } }
@@ -248,22 +256,14 @@ object OfficeMeeting {
                 _state.value = State.Running(
                     current.copy(currentSpeakerId = speaker.id, round = turns / participants.size.coerceAtLeast(1) + 1)
                 )
-                _speakerPhase.value = "thinking"
-                val text = turn(vm, speaker, current, targeted?.second)
+                val text = turn(vm, speaker, current, targeted?.second, chatIdByAgent)
                 turns++
-                _speakerPhase.value = ""
                 if (text.isNotBlank()) {
                     current = current.copy(
                         transcript = current.transcript + Msg(speaker.id, speaker.displayName.ifBlank { "Agent" }, text),
                         currentSpeakerId = null
                     )
                     _state.value = State.Running(current)
-                    // Speak it out loud (unless the user muted this agent): the meeting is heard, not just read.
-                    if (speaker.id !in mutedIds) {
-                        _speakerPhase.value = "speaking"
-                        MeetingVoice.speak(text, speaker.voiceName)
-                        _speakerPhase.value = ""
-                    }
                     // Handed to a colleague with "@Name"? They speak next.
                     for (mid in mentionsOf(text, speaker, participants).asReversed()) queue.addFirst(mid)
                 }
@@ -271,7 +271,7 @@ object OfficeMeeting {
             current = drainUser(current)
             // The host closes: minutes + decisions + action items as JSON.
             _state.value = State.Running(current.copy(currentSpeakerId = host.id))
-            val (summary, decisions, items) = minutes(vm, host, current, participants)
+            val (summary, decisions, items) = minutes(vm, host, current, participants, chatIdByAgent)
             _state.value = State.Running(current.copy(currentSpeakerId = null))
             val actionItems = items.map { (title, assigneeName) ->
                 val assignee = participants.firstOrNull {
@@ -282,7 +282,7 @@ object OfficeMeeting {
             OfficeTasks.add(actionItems)
             _state.value = State.Done(current, summary, decisions)
             // The work starts: each assigned agent does its action item and reports back to the board.
-            dispatchTasks(vm, actionItems, byId)
+            dispatchTasks(vm, actionItems, byId, chatIdByAgent)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -294,11 +294,64 @@ object OfficeMeeting {
         }
     }
 
-    /** One agent's speaking turn in its own throwaway chat; the reply text (chat deleted afterwards). */
-    private suspend fun turn(vm: ChatViewModel, speaker: RoleAgent, session: Session, directQuestion: String?): String {
-        val kind = speaker.preferredAgent?.takeIf { it in vm.enabledAgents.value }
+    /** The backend kind an agent's meeting chat runs on. */
+    private fun kindFor(vm: ChatViewModel, agent: RoleAgent): AgentKind =
+        agent.preferredAgent?.takeIf { it in vm.enabledAgents.value }
             ?: vm.enabledAgents.value.firstOrNull { it != AgentKind.LOCAL } ?: AgentKind.AGY
-        vm.startNewChat(kind)
+
+    /** Creates one persistent chat per participant (tagged to them through RoleAgentStore). */
+    private suspend fun createMeetingChats(vm: ChatViewModel, participants: List<RoleAgent>): MutableMap<String, String> {
+        val chats = mutableMapOf<String, String>()
+        for (p in participants) {
+            vm.startChatWithRoleAgent(p)
+            val id = withTimeoutOrNull(8_000) {
+                vm.currentConversation.first { !it?.id.isNullOrBlank() }
+            }?.id
+            if (!id.isNullOrBlank()) chats[p.id] = id
+        }
+        return chats
+    }
+
+    /** Selects the agent's persistent meeting chat (creating and remembering it when missing). */
+    private suspend fun selectMeetingChat(
+        vm: ChatViewModel, agent: RoleAgent, chatIdByAgent: MutableMap<String, String>
+    ): String? {
+        val known = chatIdByAgent[agent.id]
+        if (known != null) {
+            vm.selectConversation(known, kindFor(vm, agent))
+            return known
+        }
+        vm.startChatWithRoleAgent(agent)
+        val id = withTimeoutOrNull(8_000) { vm.currentConversation.first { !it?.id.isNullOrBlank() } }?.id
+        if (!id.isNullOrBlank()) chatIdByAgent[agent.id] = id
+        return id
+    }
+
+    /** Index just after the last complete sentence in [content] (0 when none is complete yet). */
+    private fun spokenUpToIndex(content: String): Int {
+        var last = 0
+        for (idx in content.indices) {
+            val ch = content[idx]
+            if ((ch == '.' || ch == '!' || ch == '?') && (idx == content.length - 1 || content[idx + 1].isWhitespace())) {
+                last = idx + 1
+            }
+        }
+        return last
+    }
+
+    @Volatile
+    private var turnInterrupted = false
+
+    /**
+     * One speaking turn in the agent's persistent meeting chat. The reply is spoken sentence by sentence
+     * AS it streams in (the first sentence is audible within seconds), unless the agent is muted or the
+     * user barged in. Returns the full reply text.
+     */
+    private suspend fun turn(
+        vm: ChatViewModel, speaker: RoleAgent, session: Session, directQuestion: String?,
+        chatIdByAgent: MutableMap<String, String>
+    ): String {
+        selectMeetingChat(vm, speaker, chatIdByAgent)
         val guide = (speaker.instructionsBlock() ?: "") + "\n\n[Office meeting: from the app, not written by the user.]\n" +
             "Meeting topic: ${session.topic}\n" +
             (directQuestion?.let { "\nThe user is asking you DIRECTLY: $it\nAnswer that first, briefly, in your role.\n" } ?: "") +
@@ -316,21 +369,62 @@ object OfficeMeeting {
                 RoleAgentStore.byId(id)?.displayName?.ifBlank { RoleAgentStore.byId(id)?.name.orEmpty() } ?: id
             }}. " +
             "If you want a specific participant to answer or do something, end your reply with \"@Name: what you need from them\" — they will speak next."
+        turnInterrupted = false
+        _speakerPhase.value = "thinking"
         vm.sendMessage(PromptExpansion.hidden(guide))
-        val chatId = vm.currentConversation.value?.id?.takeIf { it.isNotBlank() }
-        val reply = awaitReply(vm)
-        chatId?.let { vm.deleteConversation(it) }
-        return reply.trim()
+        val muted = speaker.id in mutedIds
+        var spokenUpTo = 0
+        var lastContent = ""
+        var idlePolls = 0
+        var started = false
+        var elapsedMs = 0L
+        while (elapsedMs < 300_000) {
+            val content = vm.messages.value.lastOrNull { it.role == MessageRole.ASSISTANT }?.content.orEmpty()
+            if (content != lastContent) {
+                lastContent = content
+                idlePolls = 0
+            } else {
+                idlePolls++
+            }
+            if (vm.isStreaming.value) started = true
+            if (!turnInterrupted && !muted) {
+                val upTo = spokenUpToIndex(content)
+                if (upTo > spokenUpTo) {
+                    val chunk = content.substring(spokenUpTo, upTo).trim()
+                    spokenUpTo = upTo
+                    if (chunk.isNotBlank()) {
+                        _speakerPhase.value = "speaking"
+                        MeetingVoice.speak(chunk, speaker.voiceName)
+                        _speakerPhase.value = if (vm.isStreaming.value) "thinking" else ""
+                    }
+                }
+            }
+            if (turnInterrupted) break
+            if (started && !vm.isStreaming.value && idlePolls >= 4) break
+            if (!started && elapsedMs > 90_000) break
+            delay(250)
+            elapsedMs += 250
+        }
+        // The tail that never completed a sentence: speak it too (unless barged in / muted).
+        if (!turnInterrupted && !muted) {
+            val tail = lastContent.substring(spokenUpTo).trim()
+            if (tail.isNotBlank()) {
+                _speakerPhase.value = "speaking"
+                MeetingVoice.speak(tail, speaker.voiceName)
+            }
+        }
+        _speakerPhase.value = ""
+        return lastContent.trim()
     }
 
     /** Assigned agents do their meeting action items, one by one, reporting back to the task board. */
-    private suspend fun dispatchTasks(vm: ChatViewModel, items: List<OfficeActionItem>, byId: Map<String, RoleAgent>) {
+    private suspend fun dispatchTasks(vm: ChatViewModel, items: List<OfficeActionItem>, byId: Map<String, RoleAgent>, chatIdByAgent: MutableMap<String, String>) {
         for (item in items) {
             val agentId = item.assigneeId ?: continue
             val agent = byId[agentId] ?: continue
             OfficeTasks.patch(item.id, status = "working")
             try {
-                val reply = taskTurn(vm, agent, item.title)
+                val reply = taskTurn(vm, agent, item.title, chatIdByAgent)
                 OfficeTasks.patch(
                     item.id, status = if (reply.isBlank()) "failed" else "done",
                     result = reply.trim().take(600)
@@ -345,28 +439,25 @@ object OfficeMeeting {
     }
 
     /** One agent doing one piece of real work from the meeting, in its own throwaway chat. */
-    private suspend fun taskTurn(vm: ChatViewModel, agent: RoleAgent, title: String): String {
-        val kind = agent.preferredAgent?.takeIf { it in vm.enabledAgents.value }
-            ?: vm.enabledAgents.value.firstOrNull { it != AgentKind.LOCAL } ?: AgentKind.AGY
-        vm.startNewChat(kind)
+    private suspend fun taskTurn(
+        vm: ChatViewModel, agent: RoleAgent, title: String, chatIdByAgent: MutableMap<String, String>
+    ): String {
+        selectMeetingChat(vm, agent, chatIdByAgent)
         val guide = (agent.instructionsBlock() ?: "") +
             "\n\n[Office task from a meeting: from the app, not written by the user.]\n" +
             "Your task: $title\n\nDo this task now in this chat (use your tools and files when the task needs them). " +
             "When you are done, reply with a short report: what you did, what you verified, and anything unfinished or blocked."
         vm.sendMessage(PromptExpansion.hidden(guide))
-        val chatId = vm.currentConversation.value?.id?.takeIf { it.isNotBlank() }
         val reply = awaitReply(vm, endTimeoutMs = 600_000)
-        chatId?.let { vm.deleteConversation(it) }
         return reply.trim()
     }
 
     /** The host's closing turn: summary, decisions and action items (JSON), parsed leniently. */
     private suspend fun minutes(
-        vm: ChatViewModel, host: RoleAgent, session: Session, participants: List<RoleAgent>
+        vm: ChatViewModel, host: RoleAgent, session: Session, participants: List<RoleAgent>,
+        chatIdByAgent: MutableMap<String, String>
     ): Triple<String, List<String>, List<Pair<String, String>>> {
-        val kind = host.preferredAgent?.takeIf { it in vm.enabledAgents.value }
-            ?: vm.enabledAgents.value.firstOrNull { it != AgentKind.LOCAL } ?: AgentKind.AGY
-        vm.startNewChat(kind)
+        selectMeetingChat(vm, host, chatIdByAgent)
         val names = participants.joinToString(", ") { it.displayName.ifBlank { it.name } }
         val guide = (host.instructionsBlock() ?: "") +
             "\n\n[Office meeting minutes: from the app, not written by the user.]\n" +
@@ -377,9 +468,7 @@ object OfficeMeeting {
             "\"decisions\": [\"one line per decision\"], " +
             "\"actionItems\": [{\"title\": \"concrete next step\", \"assignee\": \"<participant name from: $names>\"}]}"
         vm.sendMessage(PromptExpansion.hidden(guide))
-        val chatId = vm.currentConversation.value?.id?.takeIf { it.isNotBlank() }
         val reply = awaitReply(vm)
-        chatId?.let { vm.deleteConversation(it) }
 
         val start = reply.indexOf('{')
         val end = reply.lastIndexOf('}')

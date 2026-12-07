@@ -101,9 +101,12 @@ object MeetingVoice {
         return out.ifEmpty { listOf(t.take(maxChunk)) }
     }
 
-    private fun downloadChunk(text: String, lang: String): ByteArray? {
+    private fun speedFor(voiceName: String): Float = 0.9f + (abs(voiceName.hashCode()) % 3) * 0.1f
+
+    private fun downloadChunk(text: String, lang: String, speed: Float): ByteArray? {
         val q = URLEncoder.encode(text, "UTF-8")
-        val conn = (URL("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&q=$q&tl=$lang")
+        val speedParam = if (speed != 1.0f) "&ttsspeed=$speed" else ""
+        val conn = (URL("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&q=$q&tl=$lang$speedParam")
             .openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 20_000
@@ -194,9 +197,10 @@ object MeetingVoice {
         // Online voice, chunk by chunk (each chunk a few seconds of speech).
         val lang = langFor(voiceName)
         val pitch = pitchFor(voiceName)
+        val speed = speedFor(voiceName)
         var onlineOk = true
         for (chunk in chunksOf(text)) {
-            val bytes = withContext(Dispatchers.IO) { downloadChunk(chunk, lang) }
+            val bytes = withContext(Dispatchers.IO) { downloadChunk(chunk, lang, speed) }
             if (bytes == null || !playBytes(bytes, pitch)) {
                 onlineOk = false
                 break
