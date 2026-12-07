@@ -63,6 +63,7 @@ import ai.antigem.domain.model.RoleAgent
 import ai.antigem.ui.chat.ChatViewModelHolder
 import ai.antigem.ui.components.bouncyVerticalScroll
 import ai.antigem.i18n.L
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.cos
@@ -136,16 +137,63 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
     val transcriber = remember {
         AndroidSpeechTranscriber(context.applicationContext) { Locale.getDefault().toLanguageTag() }
     }
+    val micLevel by transcriber.latestAmplitude.collectAsState()
     DisposableEffect(Unit) { onDispose { transcriber.cancelTranscriptionSession() } }
+    // Spoken sentences collect here and go to the meeting as one line after a pause (like a person
+    // finishing a thought), instead of fragment-by-fragment dictation. Naming an agent ("DEV, ...")
+    // routes the line straight to that agent, like speaking to someone in the room.
+    var speechBuffer by remember { mutableStateOf("") }
+    var flushJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val flushSpeech: () -> Unit = {
+        val text = speechBuffer.trim()
+        speechBuffer = ""
+        interjection = ""
+        if (text.isNotBlank()) {
+            if (OfficeMeeting.isRunning) {
+                val lower = text.lowercase()
+                val addressed = sortedAgents.filter { it.enabled }.mapNotNull { agent ->
+                    val tokens = listOf(
+                        agent.name,
+                        agent.displayName.substringBefore("—").trim(),
+                        agent.role.substringBefore(" ").trim()
+                    ).filter { it.length >= 2 }.distinctBy { it.lowercase() }
+                    val token = tokens.firstOrNull { lower.startsWith(it.lowercase()) } ?: return@mapNotNull null
+                    agent to token
+                }.maxByOrNull { it.second.length }
+                if (addressed != null) {
+                    val rest = text.substring(addressed.second.length).trim().trim(',', ':', '!', '?')
+                    OfficeMeeting.sayTo(addressed.first.id, rest.ifBlank { text })
+                } else {
+                    OfficeMeeting.say(text)
+                }
+            } else {
+                interjection = text
+            }
+        }
+    }
+    val scheduleFlush: () -> Unit = {
+        flushJob?.cancel()
+        flushJob = scope.launch {
+            delay(2_500)
+            flushSpeech()
+        }
+    }
     val startListening: () -> Unit = {
+        // Barge-in: speaking up while an agent talks stops it and takes the floor.
+        OfficeMeeting.interrupt()
         listening = true
         voiceHint = null
         transcriber.startTranscriptionSession(
             scope,
-            onPartialText = { interjection = it },
+            onPartialText = { partial ->
+                interjection = listOf(speechBuffer, partial).filter { it.isNotBlank() }.joinToString(" ")
+            },
             onFinalText = { final ->
-                listening = false
-                if (final.isNotBlank()) OfficeMeeting.say(final)
+                if (final.isNotBlank()) {
+                    speechBuffer = listOf(speechBuffer, final.trim()).filter { it.isNotBlank() }.joinToString(" ")
+                    interjection = speechBuffer
+                    scheduleFlush()
+                }
             },
             onError = {
                 listening = false
@@ -158,8 +206,15 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
     }
     val toggleListening: () -> Unit = {
         if (listening) {
-            transcriber.cancelTranscriptionSession()
             listening = false
+            flushJob?.cancel()
+            transcriber.stopTranscriptionSession { last ->
+                val tail = last?.trim().orEmpty()
+                if (tail.isNotBlank() && !speechBuffer.endsWith(tail)) {
+                    speechBuffer = listOf(speechBuffer, tail).filter { it.isNotBlank() }.joinToString(" ")
+                }
+                flushSpeech()
+            }
         } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startListening()
         } else {
@@ -227,6 +282,7 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                     currentSpeakerId = session?.currentSpeakerId,
                     mutedIds = mutedAgents,
                     userListening = listening,
+                    userLevel = if (listening) micLevel else 0f,
                     onTapAgent = { a -> if (meetingRunning) askTarget = a else onOpenChat(a) },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -556,6 +612,7 @@ private fun MeetTiles(
     currentSpeakerId: String?,
     mutedIds: Set<String>,
     userListening: Boolean,
+    userLevel: Float = 0f,
     onTapAgent: (RoleAgent) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -568,6 +625,7 @@ private fun MeetTiles(
                             name = L.office.you, initials = null,
                             color = MaterialTheme.colorScheme.primary,
                             speaking = userListening, thinking = false, muted = !userListening, isUser = true,
+                            level = userLevel,
                             onTap = {}, modifier = Modifier.weight(1f)
                         )
                     } else {
@@ -597,6 +655,7 @@ private fun MeetTile(
     thinking: Boolean,
     muted: Boolean,
     isUser: Boolean,
+    level: Float = 0f,
     onTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -614,7 +673,7 @@ private fun MeetTile(
     ) {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(54.dp).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
+                Box(Modifier.size((54f + level * 36f).dp).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
                     if (isUser) {
                         Icon(Icons.Outlined.Person, null, tint = Color.White, modifier = Modifier.size(28.dp))
                     } else {

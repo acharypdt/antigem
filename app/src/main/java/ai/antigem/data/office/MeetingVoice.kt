@@ -1,29 +1,42 @@
 package ai.antigem.data.office
 
 import android.content.Context
+import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
- * The meeting's voice: every role agent speaks with its own TTS voice. The agent's roster voice name
- * (Puck, Kore, Fenrir...) is matched against the device's installed voices when one carries that name;
- * otherwise a voice is picked deterministically from the device's English voices by the name's hash,
- * with a matching pitch/rate, so each agent sounds like itself on any phone.
+ * The meeting's voices. Each agent speaks with its own voice:
+ * 1) an online voice (Google's text-to-speech, no key needed) — clear and human, per-agent language
+ *    (en / en-GB) and pitch derived from the agent's roster voice name, played back in reply-sized chunks;
+ * 2) the device text-to-speech as fallback when offline or the online voice fails — there the agent's
+ *    roster voice name picks (or deterministically chooses) an installed voice, with matching pitch/rate.
+ * Spoken text is cleaned of markdown first; the transcript always keeps the agent's full written reply.
  */
 object MeetingVoice {
 
+    private var appContext: Context? = null
     private var tts: TextToSpeech? = null
+    private var player: MediaPlayer? = null
     private val ready = CompletableDeferred<Boolean>()
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    @Volatile
+    private var onlineDone: CompletableDeferred<Unit>? = null
 
     fun init(context: Context) {
+        appContext = context.applicationContext
         if (tts != null) return
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
@@ -49,7 +62,96 @@ object MeetingVoice {
         }
     }
 
-    private fun applyVoice(engine: TextToSpeech, voiceName: String) {
+    /** The agent's character from its roster voice name: online language + playback pitch. */
+    private fun langFor(voiceName: String): String =
+        if (abs(voiceName.hashCode()) % 2 == 0) "en" else "en-GB"
+
+    private fun pitchFor(voiceName: String): Float = 0.92f + (abs(voiceName.hashCode()) % 18) / 100f
+
+    /** Markdown/URLs out, whitespace collapsed — what a person would actually say. */
+    private fun cleanForSpeech(raw: String): String {
+        var t = raw.replace(Regex("https?://\\S+"), " link ")
+        t = t.replace("**", "").replace("__", "").replace("`", "")
+        t = t.replace(Regex("^#{1,6}\\s*", RegexOption.MULTILINE), "")
+        t = t.replace(Regex("\\s+"), " ").trim()
+        return t
+    }
+
+    /** The spoken version stops at a sentence end near [max] chars; the transcript keeps everything. */
+    private fun truncateForSpeech(t: String, max: Int = 700): String {
+        if (t.length <= max) return t
+        val cut = t.lastIndexOfAny(charArrayOf('.', '!', '?'), startIndex = max)
+        return if (cut > 200) t.substring(0, cut + 1) else t.take(max)
+    }
+
+    private fun chunksOf(t: String, maxChunk: Int = 180): List<String> {
+        val sentences = t.split(Regex("(?<=[.!?])\\s+")).map { it.trim() }.filter { it.isNotBlank() }
+        val out = mutableListOf<String>()
+        var cur = ""
+        for (s in sentences) {
+            val joined = if (cur.isBlank()) s else "$cur $s"
+            if (joined.length <= maxChunk) {
+                cur = joined
+            } else {
+                if (cur.isNotBlank()) out += cur
+                cur = s.take(maxChunk)
+            }
+        }
+        if (cur.isNotBlank()) out += cur
+        return out.ifEmpty { listOf(t.take(maxChunk)) }
+    }
+
+    private fun downloadChunk(text: String, lang: String): ByteArray? {
+        val q = URLEncoder.encode(text, "UTF-8")
+        val conn = (URL("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&q=$q&tl=$lang")
+            .openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 20_000
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Android 16; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
+        }
+        return try {
+            if (conn.responseCode == 200) conn.inputStream.readBytes().takeIf { it.isNotEmpty() } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Plays mp3 [bytes] at [pitch], waiting for the end (or [stop]). */
+    private suspend fun playBytes(bytes: ByteArray, pitch: Float): Boolean = withContext(Dispatchers.Main) {
+        val ctx = appContext ?: return@withContext false
+        val file = File(ctx.cacheDir, "meeting-tts.mp3")
+        try {
+            file.writeBytes(bytes)
+        } catch (_: Exception) {
+            return@withContext false
+        }
+        val mp = MediaPlayer()
+        player = mp
+        val done = CompletableDeferred<Unit>()
+        onlineDone = done
+        try {
+            mp.setDataSource(file.absolutePath)
+            mp.setOnCompletionListener { done.complete(Unit) }
+            mp.setOnErrorListener { _, _, _ -> done.complete(Unit); true }
+            try {
+                mp.playbackParams = PlaybackParams(mp.playbackParams.speed, pitch)
+            } catch (_: Exception) {
+            }
+            mp.prepare()
+            mp.start()
+            withTimeoutOrNull(120_000) { done.await() } != null
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { mp.release() }
+            if (player === mp) player = null
+            if (onlineDone === done) onlineDone = null
+        }
+    }
+
+    private fun applyDeviceVoice(engine: TextToSpeech, voiceName: String) {
         val voices = engine.voices?.toList().orEmpty()
         if (voices.isEmpty()) return
         val english = voices.filter { it.locale?.language == "en" }.ifEmpty { voices }
@@ -60,18 +162,16 @@ object MeetingVoice {
         try {
             engine.voice = picked
         } catch (_: Exception) {
-            // some engines reject a voice change mid-queue; the pitch below still separates the agents
         }
         val h = abs(voiceName.hashCode())
         engine.setPitch(0.85f + (h % 30) / 100f)
         engine.setSpeechRate(0.95f + (h % 20) / 100f)
     }
 
-    /** Speaks [text] in the agent's voice and waits until it finishes (or [stop] is called). */
-    suspend fun speak(text: String, voiceName: String): Boolean = withContext(Dispatchers.Main) {
+    private suspend fun speakOnDevice(text: String, voiceName: String): Boolean = withContext(Dispatchers.Main) {
         val engine = tts ?: return@withContext false
         if (withTimeoutOrNull(5_000) { ready.await() } != true) return@withContext false
-        applyVoice(engine, voiceName)
+        applyDeviceVoice(engine, voiceName)
         val id = UUID.randomUUID().toString()
         val done = CompletableDeferred<Unit>()
         pending[id] = done
@@ -84,8 +184,35 @@ object MeetingVoice {
         withTimeoutOrNull(timeoutMs) { done.await() } != null
     }
 
+    /**
+     * Speaks [rawText] in the agent's voice (online first, device fallback) and waits until done.
+     * Returns false only when neither could speak it.
+     */
+    suspend fun speak(rawText: String, voiceName: String): Boolean {
+        val text = truncateForSpeech(cleanForSpeech(rawText))
+        if (text.isBlank()) return false
+        // Online voice, chunk by chunk (each chunk a few seconds of speech).
+        val lang = langFor(voiceName)
+        val pitch = pitchFor(voiceName)
+        var onlineOk = true
+        for (chunk in chunksOf(text)) {
+            val bytes = withContext(Dispatchers.IO) { downloadChunk(chunk, lang) }
+            if (bytes == null || !playBytes(bytes, pitch)) {
+                onlineOk = false
+                break
+            }
+        }
+        if (onlineOk) return true
+        return speakOnDevice(text, voiceName)
+    }
+
     /** Stops whatever is being spoken right now (the waiters complete so the meeting moves on). */
     fun stop() {
+        try {
+            player?.stop()
+        } catch (_: Exception) {
+        }
+        onlineDone?.complete(Unit)
         try {
             tts?.stop()
         } catch (_: Exception) {

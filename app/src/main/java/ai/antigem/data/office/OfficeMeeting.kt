@@ -309,7 +309,8 @@ object OfficeMeeting {
                     session.transcript.takeLast(14).joinToString("\n") { "${it.speakerName}: ${it.text}" } +
                     "\n\nNow it is your turn. Speak in your role, build on what was said, " +
                     "add what only your role would know, and disagree openly when your role would. " +
-                    "2–5 sentences. Plain speech, no headings, no lists.\n"
+                    "Speak like a person talking in a meeting: 1–3 short, natural sentences " +
+                    "(contractions are fine), no lists, headings or code.\n"
             }) +
             "\nParticipants: ${session.participantIds.joinToString(", ") { id ->
                 RoleAgentStore.byId(id)?.displayName?.ifBlank { RoleAgentStore.byId(id)?.name.orEmpty() } ?: id
