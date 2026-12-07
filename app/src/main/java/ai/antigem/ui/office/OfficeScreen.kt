@@ -412,11 +412,11 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                     IconButton(onClick = {
                         mutedAgents = if (a.id in mutedAgents) mutedAgents - a.id else mutedAgents + a.id
                     }) {
-                        val muted = a.id in mutedAgents
+                        val isMuted = a.id in mutedAgents
                         Icon(
-                            if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                            if (isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
                             contentDescription = null,
-                            tint = if (muted) MaterialTheme.colorScheme.error else muted,
+                            tint = if (isMuted) MaterialTheme.colorScheme.error else muted,
                             modifier = Modifier.size(20.dp)
                         )
                     }
