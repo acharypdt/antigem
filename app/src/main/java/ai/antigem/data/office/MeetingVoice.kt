@@ -136,7 +136,7 @@ object MeetingVoice {
             mp.setOnCompletionListener { done.complete(Unit) }
             mp.setOnErrorListener { _, _, _ -> done.complete(Unit); true }
             try {
-                mp.playbackParams = PlaybackParams(mp.playbackParams.speed, pitch)
+                mp.playbackParams = mp.playbackParams.setPitch(pitch)
             } catch (_: Exception) {
             }
             mp.prepare()
