@@ -572,6 +572,12 @@
             android:exported="true"
             android:theme="@style/Theme.AntiGem.MiniApp"
             android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize" />
+        <!-- Virtual office: role agents at their desks and their meetings (its own activity, opened from the drawer) -->
+        <activity
+            android:name="ai.antigem.ui.office.OfficeActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Gemini"
+            android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize" />
         <!-- "Get apps": the mini apps of AntiGem's GitHub catalog -->
         <activity
             android:name="ai.antigem.ui.miniapps.MiniAppStoreActivity"

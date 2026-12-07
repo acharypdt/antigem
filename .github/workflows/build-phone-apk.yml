@@ -1,0 +1,86 @@
+name: Build Phone APK
+
+# The one APK that runs on the phone (arm64 debug, chroot variant, package ai.antidev):
+# built on its own so testing a change takes one build instead of all three.
+# Run it manually (Actions → Build Phone APK → Run workflow); the APK lands in the run's artifacts.
+
+on:
+  workflow_dispatch:
+  # Every code push on the feature branch builds the phone APK right away (no manual dispatch needed).
+  push:
+    branches:
+      - feat/role-agents-office
+    paths:
+      - 'app/src/main/**'
+      - 'app/build.gradle.kts'
+      - 'agy_ide_bridge/**'
+      - 'scripts/build_all_apks.sh'
+      - '.github/workflows/build-phone-apk.yml'
+      - 'app/debug.keystore'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-phone-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-phone-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch the termux-am submodule
+        run: git submodule update --init --depth 1 termux-am
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'agy_ide_bridge/go.mod'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK Licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      # Signing: the debug build type uses the committed app/debug.keystore (signingConfigs.ciDebug in
+      # app/build.gradle.kts), so every build has the same certificate and updates install in place.
+
+      # Every build gets a higher version_code (and the untagged 2.0.7 name, so checkVersionJson's
+      # already-released check passes): Android only updates an installed app to a higher versionCode.
+      - name: Bump version for this build
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          python3 -c "import json,os; p='version.json'; d=json.load(open(p)); d['version_code']=154+int(os.environ['RUN_NUMBER']); d['version_name']='2.0.7'; json.dump(d, open(p,'w'), indent=2)"
+          grep -m1 '"version_code"' version.json
+
+      # Only the phone's build: arm64 debug with the chroot bridge (-Pchroot=true).
+      - name: Build Phone Debug APK (arm64, chroot)
+        run: |
+          chmod +x gradlew scripts/build_all_apks.sh
+          ./scripts/build_all_apks.sh --chroot
+
+      - name: Upload APK to GitHub Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AntiGem-phone-${{ github.run_number }}
+          path: output/*.apk
+          if-no-files-found: error
+          retention-days: 30

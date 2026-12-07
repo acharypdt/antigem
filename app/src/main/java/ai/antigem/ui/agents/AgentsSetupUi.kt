@@ -191,7 +191,8 @@ fun AgentsSettingsPage(
     modifier: Modifier = Modifier,
     onOpenGlobalContext: (() -> Unit)? = null,
     onOpenAgentMemory: (() -> Unit)? = null,
-    onOpenEgm: (() -> Unit)? = null
+    onOpenEgm: (() -> Unit)? = null,
+    onOpenRoleAgents: (() -> Unit)? = null
 ) {
     var selected by remember(enabled) { mutableStateOf(enabled) }
     var confirm by remember { mutableStateOf(false) }
@@ -223,6 +224,10 @@ fun AgentsSettingsPage(
         if (onOpenGlobalContext != null) {
             Spacer(Modifier.height(24.dp))
             ai.antigem.ui.settings.GlobalContextEntryRow(onClick = onOpenGlobalContext)
+        }
+        if (onOpenRoleAgents != null) {
+            Spacer(Modifier.height(12.dp))
+            ai.antigem.ui.settings.RoleAgentsEntryRow(onClick = onOpenRoleAgents)
         }
         if (onOpenAgentMemory != null) {
             Spacer(Modifier.height(12.dp))

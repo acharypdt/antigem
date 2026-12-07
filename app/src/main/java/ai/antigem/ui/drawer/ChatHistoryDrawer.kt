@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import kotlinx.coroutines.delay
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.Login
@@ -1297,6 +1298,26 @@ fun ChatHistoryDrawer(
                             modifier = Modifier.padding(8.dp).size(20.dp)
                         )
                     }
+                }
+
+                // Virtual office: its own activity (like Mini Apps below), so ChatScreen stays untouched
+                val officeContext = androidx.compose.ui.platform.LocalContext.current
+                Surface(
+                    onClick = {
+                        officeContext.startActivity(
+                            android.content.Intent(officeContext, ai.antigem.ui.office.OfficeActivity::class.java)
+                        )
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.Transparent,
+                    modifier = Modifier.padding(end = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Groups,
+                        contentDescription = L.office.title,
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(8.dp).size(20.dp)
+                    )
                 }
 
                 // Mini Apps: the grid of on-device apps in ~/mini-apps

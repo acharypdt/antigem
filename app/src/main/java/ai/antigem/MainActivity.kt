@@ -113,6 +113,8 @@ class MainActivity : ComponentActivity() {
         instanceRef = java.lang.ref.WeakReference(this)
         ai.antigem.data.jarvis.JarvisPreferences.init(this)
         ai.antigem.data.context.GlobalContext.init(this)
+        ai.antigem.data.office.RoleAgentStore.init(this)
+        ai.antigem.data.office.OfficeTasks.init(this)
         ai.antigem.data.memory.AgentMemory.init(this)
         ai.antigem.data.egm.EgmManager.init(this)
         ai.antigem.data.remote.inspector.NetworkInspectorManager.isEnabled =

@@ -139,6 +139,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
     LOCAL({ L.common.onDevice }, { L.settings.dialog.modelsOnThisPhonesGpuChat }),
     AGENTS({ L.settings.dialog.agents }, { L.settings.dialog.runAntigravityClaudeCodeOpencodeCodex }),
     GLOBAL_CONTEXT({ L.settings.dialog.globalContext }, { L.settings.dialog.whatEveryChatIsToldAbout }),
+    ROLE_AGENTS({ L.settings.dialog.roleAgents }, { L.settings.dialog.roleAgentsSubtitle }),
     AGENT_MEMORY({ L.settings.dialog.agentMemoryHistory }, { L.settings.dialog.memoriesEveryAgentKeepsAcrossChats }),
     AGENT_HISTORY({ L.settings.dialog.savedChats }, { L.settings.dialog.theChatHistoryTheAgentsCan }),
     EGM({ L.settings.dialog.egmElephantGoldfish }, { L.settings.dialog.planADesignAndHaveFresh }),
@@ -198,7 +199,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
         X11_DESKTOP -> if (chrootRunsPhone()) MAIN else TERMUX_SUPPORT
         REA_GROUPS -> REA
         UBUNTU_CHROOT -> SERVERS
-        GLOBAL_CONTEXT, AGENT_MEMORY, EGM -> AGENTS
+        GLOBAL_CONTEXT, AGENT_MEMORY, EGM, ROLE_AGENTS -> AGENTS
         AGENT_HISTORY -> AGENT_MEMORY
         CHANGELOG -> ABOUT
         LANGUAGE_TEXTS -> LANGUAGE
@@ -791,9 +792,15 @@ fun SettingsDialog(
                         onApply = onApplyAgents,
                         onOpenGlobalContext = { currentSection = SettingsSection.GLOBAL_CONTEXT },
                         onOpenAgentMemory = { currentSection = SettingsSection.AGENT_MEMORY },
-                        onOpenEgm = { currentSection = SettingsSection.EGM }
+                        onOpenEgm = { currentSection = SettingsSection.EGM },
+                        onOpenRoleAgents = { currentSection = SettingsSection.ROLE_AGENTS }
                     )
                     SettingsSection.GLOBAL_CONTEXT -> GlobalContextScreen()
+                    SettingsSection.ROLE_AGENTS -> RoleAgentsScreen(onStartChat = { role ->
+                        ai.antigem.ui.chat.ChatViewModelHolder.get(context.applicationContext as android.app.Application)
+                            .startChatWithRoleAgent(role)
+                        onDismiss()
+                    })
                     SettingsSection.EGM -> EgmScreen(cardBg = cardBg, cardBorder = cardBorder)
                     SettingsSection.AGENT_MEMORY -> AgentMemoryScreen(onOpenHistory = { currentSection = SettingsSection.AGENT_HISTORY })
                     SettingsSection.AGENT_HISTORY -> AgentHistoryScreen()

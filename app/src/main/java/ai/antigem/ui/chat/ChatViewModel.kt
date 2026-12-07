@@ -403,8 +403,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             ?: if (AgentKind.AGY in enabledAgents.value) AgentKind.AGY else enabledAgents.value.firstOrNull() ?: AgentKind.AGY
     )
 
+    /**
+     * A new chat for a role agent (Settings → Agents → Role agents): on its preferred backend (or the new-chat
+     * default when it has none or that one is off). The role's instructions go hidden in front of the chat's first
+     * message (see [withGlobalContext]); the pairing is remembered in RoleAgentStore.
+     */
+    fun startChatWithRoleAgent(role: ai.antigem.domain.model.RoleAgent) {
+        val kind = role.preferredAgent?.takeIf { it in enabledAgents.value }
+            ?: newChatAgent.value.takeIf { it in enabledAgents.value }
+            ?: if (AgentKind.AGY in enabledAgents.value) AgentKind.AGY else enabledAgents.value.firstOrNull() ?: AgentKind.AGY
+        startNewChat(kind)
+        ai.antigem.data.office.RoleAgentStore.pendingRoleId = role.id
+    }
+
     /** New chat with [agent] (e.g. `/clear` in a Claude chat), without changing the new-chat default. */
     fun startNewChat(agent: AgentKind) {
+        // a plain new chat is not a role agent's chat (startChatWithRoleAgent sets the pending role after this)
+        ai.antigem.data.office.RoleAgentStore.pendingRoleId = null
         flushMemoryWait()
         when (agent) {
             AgentKind.CLAUDE -> {
@@ -827,7 +842,30 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     ?.id?.let { ai.antigem.data.context.GlobalContext.markSent(it, fingerprint) }
             }
         }
-        return prompt
+        // Role agents (Settings → Agents → Role agents): a chat started from a role agent carries that role's
+        // instructions hidden in front of its first message; the pairing (chat id → role id) is remembered so the
+        // role is known for the chat even though the conversation itself carries no role field.
+        val roleId = ai.antigem.data.office.RoleAgentStore.roleIdForChat(chatId)
+            ?: ai.antigem.data.office.RoleAgentStore.pendingRoleId
+        val roleBlock = if (!hasEarlier) ai.antigem.data.office.RoleAgentStore.instructionsFor(roleId) else null
+        if (roleBlock == null || roleId == null) return prompt
+        if (!chatId.isNullOrBlank()) {
+            ai.antigem.data.office.RoleAgentStore.tagChat(chatId, roleId)
+            if (ai.antigem.data.office.RoleAgentStore.pendingRoleId == roleId) {
+                ai.antigem.data.office.RoleAgentStore.pendingRoleId = null
+            }
+        } else {
+            viewModelScope.launch {
+                kotlinx.coroutines.withTimeoutOrNull(120_000) { currentConversation.first { !it?.id.isNullOrBlank() } }
+                    ?.id?.let { id ->
+                        ai.antigem.data.office.RoleAgentStore.tagChat(id, roleId)
+                        if (ai.antigem.data.office.RoleAgentStore.pendingRoleId == roleId) {
+                            ai.antigem.data.office.RoleAgentStore.pendingRoleId = null
+                        }
+                    }
+            }
+        }
+        return if (after) prompt + "\n\n" + PromptExpansion.hidden(roleBlock) else PromptExpansion.hidden(roleBlock) + prompt
     }
 
     /**
