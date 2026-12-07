@@ -115,6 +115,7 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
     val meetingState by OfficeMeeting.state.collectAsState()
     val taskBoard by OfficeTasks.tasks.collectAsState()
     var showStart by remember { mutableStateOf(false) }
+    var askTarget by remember { mutableStateOf<RoleAgent?>(null) }
     var interjection by remember { mutableStateOf("") }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
@@ -169,7 +170,12 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                     presence = sortedAgents.map { presenceOf(it) },
                     participantIds = session?.participantIds.orEmpty(),
                     meetingActive = session != null,
-                    onTapAgent = { id -> agents.firstOrNull { it.id == id }?.let { a -> if (!meetingRunning) onOpenChat(a) } },
+                    onTapAgent = { id ->
+                        agents.firstOrNull { it.id == id }?.let { a ->
+                            // in a meeting, tapping a desk asks that agent directly; otherwise it opens their chat
+                            if (meetingRunning) askTarget = a else onOpenChat(a)
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth().height(320.dp)
                 )
             }
@@ -208,6 +214,7 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                                 else "${L.office.meetingLive} · ${s.session.topic}",
                                 fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 2
                             )
+                            TextButton(onClick = { OfficeMeeting.interrupt() }) { Text(L.office.interrupt) }
                             TextButton(onClick = { OfficeMeeting.endNow() }) { Text(L.office.endMeeting) }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -344,17 +351,34 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
                 val assignee = agents.firstOrNull { it.id == t.assigneeId }
                 Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = t.done, onCheckedChange = { OfficeTasks.setDone(t.id, it) })
+                        Checkbox(
+                            checked = t.status == "done",
+                            onCheckedChange = { OfficeTasks.setDone(t.id, it) },
+                            enabled = t.status != "working"
+                        )
                         Column(Modifier.weight(1f)) {
                             Text(
                                 t.title, fontSize = 13.5.sp, lineHeight = 18.sp,
-                                color = if (t.done) muted else MaterialTheme.colorScheme.onSurface
+                                color = if (t.status == "done") muted else MaterialTheme.colorScheme.onSurface
                             )
                             if (assignee != null) {
                                 Text(
                                     assignee.displayName.ifBlank { assignee.name },
                                     fontSize = 11.5.sp, color = muted, maxLines = 1
                                 )
+                            }
+                            when (t.status) {
+                                "working" -> Text(
+                                    L.office.taskWorking, fontSize = 11.5.sp,
+                                    color = presenceColor.getValue(Presence.SPEAKING)
+                                )
+                                "failed" -> Text(
+                                    L.office.taskFailed, fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                "done" -> if (t.result.isNotBlank()) {
+                                    Text(t.result, fontSize = 12.sp, lineHeight = 16.sp, color = muted, maxLines = 3)
+                                }
                             }
                         }
                     }
@@ -375,6 +399,49 @@ fun OfficeScreen(onClose: () -> Unit, onOpenChat: (RoleAgent) -> Unit) {
             }
         )
     }
+
+    askTarget?.let { target ->
+        AskAgentDialog(
+            agent = target,
+            onDismiss = { askTarget = null },
+            onAsk = { text ->
+                OfficeMeeting.sayTo(target.id, text)
+                askTarget = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun AskAgentDialog(agent: RoleAgent, onDismiss: () -> Unit, onAsk: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 560.dp),
+        title = {
+            Text(
+                L.office.askTitle(agent.displayName.ifBlank { agent.name.ifBlank { L.common.untitled } }),
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column {
+                Text(L.office.askHint, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = text, onValueChange = { text = it },
+                    placeholder = { Text(L.office.askHint) },
+                    minLines = 2, maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(enabled = text.isNotBlank(), onClick = { onAsk(text) }) { Text(L.common.send) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(L.common.cancel) } }
+    )
 }
 
 @Composable

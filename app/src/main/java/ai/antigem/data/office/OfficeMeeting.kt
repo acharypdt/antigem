@@ -20,16 +20,23 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-/** One thing a meeting decided someone should do, shown on the office task board. */
+/**
+ * One thing a meeting decided someone should do, on the office task board.
+ * status: pending → working (its agent is on it) → done (with the agent's report) / failed.
+ */
 data class OfficeActionItem(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
     /** The role agent it was assigned to (name matched at meeting end), or null when unclear. */
     val assigneeId: String? = null,
-    val done: Boolean = false
-)
+    val status: String = "pending",
+    /** The agent's short report once done. */
+    val result: String = ""
+) {
+    val done: Boolean get() = status == "done"
+}
 
-/** The office task board: action items meetings produced (persisted). */
+/** The office task board: action items meetings produced (persisted), worked on by their agents. */
 object OfficeTasks {
     private var sp: SharedPreferences? = null
     private val _tasks = MutableStateFlow<List<OfficeActionItem>>(emptyList())
@@ -46,7 +53,8 @@ object OfficeTasks {
                     id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
                     title = o.optString("title"),
                     assigneeId = o.optString("assignee").takeIf { it.isNotBlank() },
-                    done = o.optBoolean("done", false)
+                    status = o.optString("status", if (o.optBoolean("done", false)) "done" else "pending").ifBlank { "pending" },
+                    result = o.optString("result")
                 )
             }
         }.getOrDefault(emptyList())
@@ -58,26 +66,37 @@ object OfficeTasks {
         save(_tasks.value + items)
     }
 
-    fun setDone(id: String, done: Boolean) = save(_tasks.value.map { if (it.id == id) it.copy(done = done) else it })
+    fun setDone(id: String, done: Boolean) = patch(id, status = if (done) "done" else "pending")
+
+    fun patch(id: String, status: String? = null, result: String? = null) =
+        save(_tasks.value.map { if (it.id == id) it.copy(status = status ?: it.status, result = result ?: it.result) else it })
 
     private fun save(list: List<OfficeActionItem>) {
         _tasks.value = list
         val arr = JSONArray()
         list.forEach { t ->
-            arr.put(JSONObject().put("id", t.id).put("title", t.title).put("assignee", t.assigneeId ?: "").put("done", t.done))
+            arr.put(
+                JSONObject().put("id", t.id).put("title", t.title).put("assignee", t.assigneeId ?: "")
+                    .put("status", t.status).put("result", t.result)
+            )
         }
         sp?.edit()?.putString("tasks", arr.toString())?.apply()
     }
 }
 
 /**
- * Office meetings (the workflow Hermes3D's meeting-room spec describes, inside AntiGem): enabled role agents
- * gather at the meeting table and discuss a topic turn by turn, each in its own role (hidden instructions +
- * the transcript so far), the user can interject, and the host closes with minutes — summary, decisions and
- * action items (which land on the office task board).
+ * Live office meetings (Hermes3D's meeting-room workflow, inside AntiGem): role agents gather at the table
+ * and talk in turns, each in its own role (hidden instructions + the transcript so far).
  *
- * Each speaking turn is a short throwaway chat on that agent's backend (RoleAgentBuilder's pattern), deleted
- * right after its reply is collected. One meeting at a time.
+ * Live, not scripted:
+ * - the user can interject at any time ([say]) and can ask one agent directly ([sayTo]) — that agent answers next;
+ * - an agent can end its reply with "@Name: ..." to hand something to a colleague, who then speaks next;
+ * - [interrupt] stops the current speaker immediately;
+ * - when the host closes with minutes (summary, decisions, action items), each assigned action item is
+ *   dispatched to its agent, who does the work in its own chat and reports back onto the task board.
+ *
+ * Each speaking/working turn is a short throwaway chat on that agent's backend (RoleAgentBuilder's pattern),
+ * deleted right after its reply is collected. One meeting at a time.
  */
 object OfficeMeeting {
 
@@ -104,8 +123,12 @@ object OfficeMeeting {
 
     /** What the user types into a running meeting; drained into the transcript before the next turn. */
     private val pendingUser = mutableListOf<String>()
+    /** Direct questions per agent id; that agent speaks next. */
+    private val pendingTargeted = mutableMapOf<String, MutableList<String>>()
 
     private var job: Job? = null
+    @Volatile
+    private var currentVm: ChatViewModel? = null
 
     val isRunning: Boolean get() = _state.value is State.Running
 
@@ -118,7 +141,8 @@ object OfficeMeeting {
 
     fun start(scope: CoroutineScope, vm: ChatViewModel, topic: String, participants: List<RoleAgent>) {
         job?.cancel()
-        pendingUser.clear()
+        synchronized(pendingUser) { pendingUser.clear() }
+        synchronized(pendingTargeted) { pendingTargeted.clear() }
         val host = hostOf(participants)
         val session = Session(topic = topic.trim(), participantIds = participants.map { it.id }, hostId = host.id)
         _state.value = State.Running(session)
@@ -131,11 +155,24 @@ object OfficeMeeting {
         if (t.isNotBlank()) synchronized(pendingUser) { pendingUser += t }
     }
 
+    /** Ask one agent directly: it jumps the queue and answers next. */
+    fun sayTo(agentId: String, text: String) {
+        val t = text.trim()
+        if (t.isBlank()) return
+        synchronized(pendingTargeted) { pendingTargeted.getOrPut(agentId) { mutableListOf() } += t }
+    }
+
+    /** Stop the current speaker right now (its partial reply is kept) and move the meeting on. */
+    fun interrupt() {
+        currentVm?.stopStreaming()
+    }
+
     /** Ends the meeting now (transcript kept in Done without minutes generation). */
     fun endNow() {
         val s = _state.value as? State.Running ?: return
         job?.cancel()
         job = null
+        synchronized(pendingTargeted) { pendingTargeted.clear() }
         _state.value = State.Done(s.session, summary = "", decisions = emptyList())
     }
 
@@ -153,24 +190,59 @@ object OfficeMeeting {
         return session.copy(transcript = session.transcript + lines.map { Msg("user", "You", it, isUser = true) })
     }
 
+    /** The next direct question waiting (agent id + joined text), if any. */
+    private fun pollTargeted(): Pair<String, String>? {
+        synchronized(pendingTargeted) {
+            val entry = pendingTargeted.entries.firstOrNull { it.value.isNotEmpty() } ?: return null
+            val text = entry.value.joinToString("\n")
+            entry.value.clear()
+            return entry.key to text
+        }
+    }
+
+    /** Agents an agent handed something to with "@Name", in the order mentioned (at most two). */
+    private fun mentionsOf(text: String, speaker: RoleAgent, participants: List<RoleAgent>): List<String> {
+        val found = mutableListOf<Pair<Int, String>>()
+        for (p in participants) {
+            if (p.id == speaker.id) continue
+            for (token in listOf(p.name, p.displayName).filter { it.isNotBlank() }.distinct()) {
+                val idx = text.indexOf("@$token", ignoreCase = true)
+                if (idx >= 0) {
+                    found += idx to p.id
+                    break
+                }
+            }
+        }
+        return found.sortedBy { it.first }.take(2).map { it.second }
+    }
+
     private suspend fun runMeeting(vm: ChatViewModel, session: Session, participants: List<RoleAgent>, host: RoleAgent) {
+        currentVm = vm
         var current = session
         try {
             val byId = participants.associateBy { it.id }
-            // Host opens, then two rounds over everyone (host first), user lines woven in between turns.
-            for (round in 1..2) {
-                val order = listOf(host) + participants.filter { it.id != host.id }
-                for (speaker in order) {
-                    current = drainUser(current)
-                    _state.value = State.Running(current.copy(round = round, currentSpeakerId = speaker.id))
-                    val text = turn(vm, speaker, current)
-                    if (text.isNotBlank()) {
-                        current = current.copy(
-                            transcript = current.transcript + Msg(speaker.id, speaker.displayName.ifBlank { "Agent" }, text),
-                            currentSpeakerId = null
-                        )
-                        _state.value = State.Running(current)
-                    }
+            val order = listOf(host) + participants.filter { it.id != host.id }
+            val queue = ArrayDeque<String>()
+            repeat(2) { order.forEach { queue.addLast(it.id) } }
+            var turns = 0
+            while (queue.isNotEmpty() && turns < 40) {
+                current = drainUser(current)
+                val targeted = pollTargeted()
+                val nextId = targeted?.first ?: queue.removeFirst()
+                val speaker = byId[nextId] ?: continue
+                _state.value = State.Running(
+                    current.copy(currentSpeakerId = speaker.id, round = turns / participants.size.coerceAtLeast(1) + 1)
+                )
+                val text = turn(vm, speaker, current, targeted?.second)
+                turns++
+                if (text.isNotBlank()) {
+                    current = current.copy(
+                        transcript = current.transcript + Msg(speaker.id, speaker.displayName.ifBlank { "Agent" }, text),
+                        currentSpeakerId = null
+                    )
+                    _state.value = State.Running(current)
+                    // Handed to a colleague with "@Name"? They speak next.
+                    for (mid in mentionsOf(text, speaker, participants).asReversed()) queue.addFirst(mid)
                 }
             }
             current = drainUser(current)
@@ -178,43 +250,87 @@ object OfficeMeeting {
             _state.value = State.Running(current.copy(currentSpeakerId = host.id))
             val (summary, decisions, items) = minutes(vm, host, current, participants)
             _state.value = State.Running(current.copy(currentSpeakerId = null))
-            OfficeTasks.add(items.map { (title, assigneeName) ->
+            val actionItems = items.map { (title, assigneeName) ->
                 val assignee = participants.firstOrNull {
                     it.displayName.equals(assigneeName, ignoreCase = true) || it.name.equals(assigneeName, ignoreCase = true)
-                } ?: participants.firstOrNull { it.name.contains(assigneeName, ignoreCase = true) && assigneeName.isNotBlank() }
+                } ?: participants.firstOrNull { assigneeName.isNotBlank() && it.name.contains(assigneeName, ignoreCase = true) }
                 OfficeActionItem(title = title, assigneeId = assignee?.id)
-            })
+            }
+            OfficeTasks.add(actionItems)
             _state.value = State.Done(current, summary, decisions)
+            // The work starts: each assigned agent does its action item and reports back to the board.
+            dispatchTasks(vm, actionItems, byId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             _state.value = State.Done(current, summary = "", decisions = emptyList())
         } finally {
+            currentVm = null
             job = null
         }
     }
 
     /** One agent's speaking turn in its own throwaway chat; the reply text (chat deleted afterwards). */
-    private suspend fun turn(vm: ChatViewModel, speaker: RoleAgent, session: Session): String {
+    private suspend fun turn(vm: ChatViewModel, speaker: RoleAgent, session: Session, directQuestion: String?): String {
         val kind = speaker.preferredAgent?.takeIf { it in vm.enabledAgents.value }
             ?: vm.enabledAgents.value.firstOrNull { it != AgentKind.LOCAL } ?: AgentKind.AGY
         vm.startNewChat(kind)
-        val context = buildString {
-            append("Meeting topic: ").append(session.topic).append("\n\n")
-            if (session.transcript.isEmpty()) {
-                append("You are the first to speak. Open with your role's view on this topic.\n")
+        val guide = (speaker.instructionsBlock() ?: "") + "\n\n[Office meeting: from the app, not written by the user.]\n" +
+            "Meeting topic: ${session.topic}\n" +
+            (directQuestion?.let { "\nThe user is asking you DIRECTLY: $it\nAnswer that first, briefly, in your role.\n" } ?: "") +
+            (if (session.transcript.isEmpty()) {
+                "\nYou are the first to speak. Open with your role's view on this topic.\n"
             } else {
-                append("So far in this meeting:\n")
-                append(session.transcript.takeLast(14).joinToString("\n") { "${it.speakerName}: ${it.text}" })
-                append("\n\nNow it is your turn. Speak in your role, build on what was said, ")
-                append("add what only your role would know, and disagree openly when your role would. ")
-                append("2–5 sentences. Plain speech, no headings, no lists.\n")
-            }
-        }
-        val guide = (speaker.instructionsBlock() ?: "") + "\n\n[Office meeting: from the app, not written by the user.]\n" + context
+                "\nSo far in this meeting:\n" +
+                    session.transcript.takeLast(14).joinToString("\n") { "${it.speakerName}: ${it.text}" } +
+                    "\n\nNow it is your turn. Speak in your role, build on what was said, " +
+                    "add what only your role would know, and disagree openly when your role would. " +
+                    "2–5 sentences. Plain speech, no headings, no lists.\n"
+            }) +
+            "\nParticipants: ${session.participantIds.joinToString(", ") { id ->
+                RoleAgentStore.byId(id)?.displayName?.ifBlank { RoleAgentStore.byId(id)?.name.orEmpty() } ?: id
+            }}. " +
+            "If you want a specific participant to answer or do something, end your reply with \"@Name: what you need from them\" — they will speak next."
         vm.sendMessage(PromptExpansion.hidden(guide))
         val chatId = vm.currentConversation.value?.id?.takeIf { it.isNotBlank() }
         val reply = awaitReply(vm)
+        chatId?.let { vm.deleteConversation(it) }
+        return reply.trim()
+    }
+
+    /** Assigned agents do their meeting action items, one by one, reporting back to the task board. */
+    private suspend fun dispatchTasks(vm: ChatViewModel, items: List<OfficeActionItem>, byId: Map<String, RoleAgent>) {
+        for (item in items) {
+            val agentId = item.assigneeId ?: continue
+            val agent = byId[agentId] ?: continue
+            OfficeTasks.patch(item.id, status = "working")
+            try {
+                val reply = taskTurn(vm, agent, item.title)
+                OfficeTasks.patch(
+                    item.id, status = if (reply.isBlank()) "failed" else "done",
+                    result = reply.trim().take(600)
+                )
+            } catch (e: CancellationException) {
+                OfficeTasks.patch(item.id, status = "failed")
+                throw e
+            } catch (e: Exception) {
+                OfficeTasks.patch(item.id, status = "failed")
+            }
+        }
+    }
+
+    /** One agent doing one piece of real work from the meeting, in its own throwaway chat. */
+    private suspend fun taskTurn(vm: ChatViewModel, agent: RoleAgent, title: String): String {
+        val kind = agent.preferredAgent?.takeIf { it in vm.enabledAgents.value }
+            ?: vm.enabledAgents.value.firstOrNull { it != AgentKind.LOCAL } ?: AgentKind.AGY
+        vm.startNewChat(kind)
+        val guide = (agent.instructionsBlock() ?: "") +
+            "\n\n[Office task from a meeting: from the app, not written by the user.]\n" +
+            "Your task: $title\n\nDo this task now in this chat (use your tools and files when the task needs them). " +
+            "When you are done, reply with a short report: what you did, what you verified, and anything unfinished or blocked."
+        vm.sendMessage(PromptExpansion.hidden(guide))
+        val chatId = vm.currentConversation.value?.id?.takeIf { it.isNotBlank() }
+        val reply = awaitReply(vm, endTimeoutMs = 600_000)
         chatId?.let { vm.deleteConversation(it) }
         return reply.trim()
     }
@@ -260,9 +376,9 @@ object OfficeMeeting {
     }
 
     /** Waits for the active chat's reply to finish streaming and returns its last assistant text. */
-    private suspend fun awaitReply(vm: ChatViewModel): String {
+    private suspend fun awaitReply(vm: ChatViewModel, endTimeoutMs: Long = 240_000): String {
         withTimeoutOrNull(90_000) { vm.isStreaming.first { it } }
-        withTimeoutOrNull(240_000) { vm.isStreaming.first { !it } }
+        withTimeoutOrNull(endTimeoutMs) { vm.isStreaming.first { !it } }
         return vm.messages.value.lastOrNull { it.role == MessageRole.ASSISTANT }?.content.orEmpty()
     }
 }
