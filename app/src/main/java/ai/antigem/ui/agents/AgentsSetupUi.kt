@@ -86,6 +86,11 @@ private val AGENT_OPTIONS get() = listOf(
         L.agents.setupUi.openaisCodexCliOnThisDevice
     ),
     AgentOption(
+        AgentKind.KIRO,
+        L.common.kiro,
+        L.agents.setupUi.awssCodingAgentThroughTheKiroCli
+    ),
+    AgentOption(
         AgentKind.LOCAL,
         L.common.onDevice,
         L.agents.setupUi.chatWithAModelThatRuns

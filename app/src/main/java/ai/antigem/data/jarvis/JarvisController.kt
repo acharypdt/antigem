@@ -648,6 +648,7 @@ object JarvisController {
         AgentKind.AGY -> "Antigravity"
         AgentKind.OPENCODE -> "OpenCode"
         AgentKind.CODEX -> "Codex"
+        AgentKind.KIRO -> "Kiro"
         AgentKind.LOCAL -> "On-device"
         null -> L.jarvis.controller.theAgent
     }
@@ -1722,6 +1723,7 @@ object JarvisController {
                 AgentKind.OPENCODE -> sendOpenCode(prompt)
                 AgentKind.CODEX -> sendCodex(prompt)
                 // (not offered as Jarvis' agent)
+                AgentKind.KIRO -> sendAgy(prompt)
                 AgentKind.LOCAL -> sendAgy(prompt)
             }
         } catch (e: Exception) {
@@ -1923,6 +1925,7 @@ object JarvisController {
         AgentKind.OPENCODE -> Result.failure(IllegalArgumentException(
             "OpenCode chats have no effort setting in the app. Pick the model with model / jarvis_set_model."))
         AgentKind.LOCAL -> Result.failure(IllegalArgumentException("On-device chats have no effort setting."))
+        AgentKind.KIRO -> Result.failure(IllegalArgumentException("Kiro chats have no effort setting in the app."))
     }
 
     /**
@@ -1959,7 +1962,7 @@ object JarvisController {
                 if (chosen !in levels) return "This chat's model supports these efforts: ${levels.joinToString()} (or default)."
                 b.selectEffort(chosen)
             }
-            AgentKind.AGY, AgentKind.OPENCODE, AgentKind.LOCAL -> return effortLevelsFor(kind, null).exceptionOrNull()?.message
+            AgentKind.AGY, AgentKind.OPENCODE, AgentKind.LOCAL, AgentKind.KIRO -> return effortLevelsFor(kind, null).exceptionOrNull()?.message
         }
         return null
     }
@@ -1993,6 +1996,7 @@ object JarvisController {
                 else -> vm.codexBackend.switchModelOf(id, modelId).getOrThrow()
             }
             AgentKind.LOCAL -> if (vm.currentConversation.value?.id == id) vm.localBackend.selectModel(modelId) else Unit
+            AgentKind.KIRO -> if (vm.currentConversation.value?.id == id) vm.kiroBackend.selectModel(modelId) else Unit
         }
     }
 
@@ -2019,6 +2023,7 @@ object JarvisController {
             AgentKind.OPENCODE -> vm.openCodeBackend.interrupt(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
             AgentKind.CODEX -> vm.codexBackend.interrupt(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
             AgentKind.LOCAL -> { if (vm.currentConversation.value?.id == id) vm.localBackend.stopStreaming(); "Stopped." }
+            AgentKind.KIRO -> vm.kiroBackend.interrupt(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
         }
     }
 
@@ -2035,6 +2040,7 @@ object JarvisController {
                 AgentKind.CLAUDE -> vm.claudeBackend.loadMessages(id)
                 AgentKind.OPENCODE -> vm.openCodeBackend.loadMessages(id)
                 AgentKind.CODEX -> vm.codexBackend.loadMessages(id)
+                AgentKind.KIRO -> vm.kiroBackend.loadMessages(id)
                 AgentKind.LOCAL -> vm.localBackend.loadMessages(id)
                 AgentKind.AGY -> {
                     val steps = hub.getCascadeTrajectorySteps(id).getOrNull().orEmpty()

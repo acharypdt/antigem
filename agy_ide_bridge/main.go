@@ -28,6 +28,7 @@ import (
 	"gemini-server/pkg/config"
 	"gemini-server/pkg/handlers"
 	"gemini-server/pkg/hub"
+	"gemini-server/pkg/kiro"
 	"gemini-server/pkg/localllm"
 	"gemini-server/pkg/memory"
 	"gemini-server/pkg/opencode"
@@ -50,6 +51,8 @@ Flags:
   --claude-bin <path>       Custom path to the Claude Code CLI (default: claude on PATH)
   --opencode-bin <path>     Custom path to the OpenCode CLI (default: opencode on PATH or ~/.opencode/bin)
   --codex-bin <path>        Custom path to the Codex CLI (default: codex on PATH or ~/.local/bin)
+  --kiro-bin <path>         Custom path to the Kiro CLI (default: kiro-cli on PATH or ~/.local/bin)
+  --kiro-container <name>   Run the Kiro CLI inside a proot-distro container (e.g. ubuntu; default: the bridge's own environment)
   -t, --token <token>       12-character security token for API & AGY CSRF obfuscation
                             (without it: the one saved in ~/.antigem_bridge/csrf_token.txt, or a new one)
   --show-token              Print the full token in the banner even when the output is not a terminal
@@ -64,6 +67,7 @@ Flags:
   --no-claude               Disable Claude Code (no /api/claude endpoints, never runs the claude CLI)
   --no-opencode             Disable OpenCode (no /api/opencode endpoints, never runs the opencode CLI)
   --no-codex                Disable Codex (no /api/codex endpoints, never runs the codex CLI)
+  --no-kiro                 Disable Kiro (no /api/kiro endpoints, never runs the kiro-cli)
   -d, --dir <path>          Custom workspace directory
   -h, --help                Show help documentation`)
 }
@@ -162,6 +166,9 @@ func main() {
 	var noOpenCode bool
 	var customCodexBin string
 	var noCodex bool
+	var customKiroBin string
+	var kiroContainer string
+	var noKiro bool
 	var forceStart bool
 	var skipHub bool
 	var cliToken string
@@ -225,6 +232,22 @@ func main() {
 			}
 		case arg == "--no-codex":
 			noCodex = true
+		case strings.HasPrefix(arg, "--kiro-bin="):
+			customKiroBin = strings.TrimPrefix(arg, "--kiro-bin=")
+		case arg == "--kiro-bin":
+			if i+1 < len(os.Args) {
+				customKiroBin = os.Args[i+1]
+				i++
+			}
+		case strings.HasPrefix(arg, "--kiro-container="):
+			kiroContainer = strings.TrimPrefix(arg, "--kiro-container=")
+		case arg == "--kiro-container":
+			if i+1 < len(os.Args) {
+				kiroContainer = os.Args[i+1]
+				i++
+			}
+		case arg == "--no-kiro":
+			noKiro = true
 		case strings.HasPrefix(arg, "--port="):
 			cfg.Port = strings.TrimPrefix(arg, "--port=")
 		case arg == "-p" || arg == "--port":
@@ -368,7 +391,7 @@ func main() {
 	if runLogFile != nil {
 		h.RunLogPath = runLogFile.Path
 	}
-	for name, off := range map[string]bool{"antigravity": skipHub, "claude": noClaude, "opencode": noOpenCode, "codex": noCodex} {
+	for name, off := range map[string]bool{"antigravity": skipHub, "claude": noClaude, "opencode": noOpenCode, "codex": noCodex, "kiro": noKiro} {
 		if off {
 			h.AgentsOff = append(h.AgentsOff, name)
 		}
@@ -413,6 +436,22 @@ func main() {
 	} else {
 		codexMgr = codex.NewManager(cfg.HomeDir, cfg.WorkspaceDir, customCodexBin)
 		mux.Handle("/api/codex/", codexMgr)
+	}
+
+	// Kiro: one `kiro-cli acp` (Agent Client Protocol: JSON-RPC over stdio, no port) for all its chats; off with --no-kiro
+	var kiroMgr *kiro.Manager
+	if noKiro {
+		mux.HandleFunc("/api/kiro/", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"success":false,"disabled":true,"error":"Kiro is turned off in the app"}`))
+		})
+	} else {
+		kiroMgr = kiro.NewManager(cfg.HomeDir, cfg.WorkspaceDir, customKiroBin)
+		if kiroContainer != "" {
+			kiroMgr.Container = kiroContainer
+		}
+		mux.Handle("/api/kiro/", kiroMgr)
 	}
 
 	// Project checkpoints: a hidden copy of the project before each chat message (any agent), restore with preview
@@ -792,6 +831,9 @@ func main() {
 	}
 	if codexMgr != nil {
 		codexMgr.StopAll()
+	}
+	if kiroMgr != nil {
+		kiroMgr.StopAll()
 	}
 	if hubMgr != nil {
 		hubMgr.Stop()

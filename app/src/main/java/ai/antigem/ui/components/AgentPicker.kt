@@ -51,6 +51,9 @@ val OpenCodeAccent = Color(0xFF10B981)
 /** Codex's color across the app. */
 val CodexAccent = Color(0xFF8B5CF6)
 
+/** Kiro's color across the app. */
+val KiroAccent = Color(0xFF6366F1)
+
 /** The Local agent's (on-device models) color across the app. */
 val LocalAccent = Color(0xFF0EA5E9)
 
@@ -59,6 +62,7 @@ fun AgentKind.label(): String = when (this) {
     AgentKind.CLAUDE -> L.common.claudeCode
     AgentKind.OPENCODE -> "OpenCode"
     AgentKind.CODEX -> L.common.codex
+    AgentKind.KIRO -> "Kiro"
     AgentKind.LOCAL -> L.common.onDevice
 }
 
@@ -67,6 +71,7 @@ fun AgentKind.accent(): Color = when (this) {
     AgentKind.CLAUDE -> ClaudeAccent
     AgentKind.OPENCODE -> OpenCodeAccent
     AgentKind.CODEX -> CodexAccent
+    AgentKind.KIRO -> KiroAccent
     AgentKind.LOCAL -> LocalAccent
 }
 
@@ -134,6 +139,7 @@ private fun AgentKind.badgeLetters(): String? = when (this) {
     AgentKind.CLAUDE -> "CC"
     AgentKind.OPENCODE -> "OC"
     AgentKind.CODEX -> "CX"
+    AgentKind.KIRO -> "KI"
     AgentKind.LOCAL -> null
 }
 

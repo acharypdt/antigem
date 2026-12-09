@@ -261,6 +261,48 @@ fun codexStatusEntry(
     }
 }
 
+fun kiroStatusEntry(
+    state: ai.antigem.data.agent.kiro.KiroState,
+    status: ai.antigem.data.agent.kiro.KiroStatus?,
+    serverRestarting: Boolean,
+    onSetup: () -> Unit,
+    onSignIn: () -> Unit,
+    onRestartServer: () -> Unit,
+    onRetry: () -> Unit
+): AgentStatusEntry {
+    val color = when (state) {
+        ai.antigem.data.agent.kiro.KiroState.READY -> SystemStatus.READY.dotColor
+        ai.antigem.data.agent.kiro.KiroState.CHECKING -> SystemStatus.STARTING.dotColor
+        ai.antigem.data.agent.kiro.KiroState.OFFLINE, ai.antigem.data.agent.kiro.KiroState.DISABLED, ai.antigem.data.agent.kiro.KiroState.OUTDATED -> SystemStatus.OFFLINE.dotColor
+        else -> ClaudeStatus.ERROR.dotColor
+    }
+    if (serverRestarting) {
+        return AgentStatusEntry(AgentKind.KIRO, L.common.restarting, SystemStatus.STARTING.dotColor, L.agents.agentStatusUi.theLocalServerIsRestarting, pending = true)
+    }
+    fun entry(detail: String? = null, action: AgentStatusAction? = null) = AgentStatusEntry(
+        AgentKind.KIRO, state.label, color, detail, action,
+        pending = state == ai.antigem.data.agent.kiro.KiroState.CHECKING,
+        isReady = state == ai.antigem.data.agent.kiro.KiroState.READY
+    )
+    return when (state) {
+        ai.antigem.data.agent.kiro.KiroState.CHECKING -> entry(L.agents.agentStatusUi.startingWaitingForTheServer)
+        ai.antigem.data.agent.kiro.KiroState.READY -> entry(
+            listOfNotNull(
+                status?.version?.let { L.agents.agentStatusUi.kiroValue(it) },
+                if (status?.api_key_set == true) L.agents.agentStatusUi.apiKeySaved else L.agents.agentStatusUi.kiroCliLogin
+            ).joinToString(" · ").ifBlank { null }
+        )
+        ai.antigem.data.agent.kiro.KiroState.NOT_INSTALLED -> entry(
+            L.agents.agentStatusUi.kiroIsNotInstalledYetThe,
+            AgentStatusAction(L.common.install, onSetup)
+        )
+        ai.antigem.data.agent.kiro.KiroState.DISABLED -> entry(L.agents.agentStatusUi.theServerWasStartedWithKiro, AgentStatusAction(L.common.restart, onRestartServer))
+        ai.antigem.data.agent.kiro.KiroState.OUTDATED -> entry(L.agents.agentStatusUi.thisServerHasNoKiroSupport, AgentStatusAction(L.common.restart, onRestartServer))
+        ai.antigem.data.agent.kiro.KiroState.OFFLINE -> entry(L.agents.agentStatusUi.theServerIsNotRunning, AgentStatusAction(L.common.start, onRestartServer))
+        ai.antigem.data.agent.kiro.KiroState.ERROR -> entry(status?.error, AgentStatusAction(L.common.retry, onRetry))
+    }
+}
+
 fun claudePlanLabel(raw: String): String = when (raw.lowercase()) {
     "pro" -> L.agents.agentStatusUi.pro
     "max" -> L.agents.agentStatusUi.max
@@ -319,6 +361,7 @@ fun AgentMark(agent: AgentKind, modifier: Modifier = Modifier, size: Dp = 32.dp,
                 AgentKind.CLAUDE -> Text("✻", color = accent, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.5f).sp)
                 AgentKind.OPENCODE -> Text("</>", color = accent, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.3f).sp, maxLines = 1)
                 AgentKind.CODEX -> Text(">_", color = accent, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.36f).sp, maxLines = 1)
+                AgentKind.KIRO -> Text("K", color = accent, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.44f).sp, maxLines = 1)
                 AgentKind.LOCAL -> Icon(androidx.compose.material.icons.Icons.Outlined.Memory, null, tint = accent, modifier = Modifier.size(size * 0.52f))
             }
         }
