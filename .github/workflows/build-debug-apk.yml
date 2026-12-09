@@ -11,6 +11,11 @@ on:
         options:
           - arm64
           - x86_64
+      app_id:
+        description: 'Application id of the debug app (10 characters, like com.termux: a phone whose old debug app was signed with another key refuses that name)'
+        required: false
+        default: 'ai.antidev'
+        type: string
   push:
     branches-ignore:
       - standalone
@@ -59,6 +64,9 @@ jobs:
           fi
 
       - name: Build Debug APK
+        env:
+          # the debug app's package: ai.antidev unless this run names another 10-character id
+          DEBUG_APPLICATION_ID: ${{ inputs.app_id || 'ai.antidev' }}
         run: |
           chmod +x gradlew scripts/build_all_apks.sh
           if [ "${{ inputs.abi }}" = "x86_64" ]; then

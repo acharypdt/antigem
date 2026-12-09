@@ -155,6 +155,15 @@ val apkSuffix = when {
     else -> ""
 }
 
+// Debug builds are their own app, ai.antidev ("AntiGem Dev"), so they install next to the release one. The id must
+// be as long as com.termux (10): the Termux files are rewritten for it byte for byte (TermuxRelocation). It can be
+// renamed with -PdebugApplicationId=… (or the DEBUG_APPLICATION_ID env var the Build Debug APK workflow uses), 10
+// characters too: a phone that still holds an uninstalled ai.antidev of another signing key refuses that name,
+// because Android keeps the old signatures for the kept data.
+val debugApplicationId = providers.gradleProperty("debugApplicationId")
+    .orElse(providers.environmentVariable("DEBUG_APPLICATION_ID"))
+    .getOrElse("ai.antidev")
+
 android {
     namespace = "ai.antigem"
     compileSdk = 37
@@ -194,12 +203,22 @@ android {
             keyAlias = "antigem"
             keyPassword = "123456"
         }
+        // One committed debug key for every debug build (app/debug.keystore, the standard android passwords):
+        // without it each CI run signs with a fresh key and the phone can never update in place.
+        create("ciDebug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+            storeType = "PKCS12"
+        }
     }
 
     // Local ports differ per app so they can all run side by side: the old com.termux build uses 1234/1235/8765,
     // release (ai.antigem) 1236/1237/8767, debug (ai.antidev, see androidComponents below) 1238/1239/8768
     buildTypes {
         debug {
+            signingConfig = signingConfigs.getByName("ciDebug")
             buildConfigField("int", "BRIDGE_PORT", "1238")
             buildConfigField("int", "HUB_PORT", "1239")
             buildConfigField("int", "BROWSER_MCP_PORT", "8768")
@@ -1004,7 +1023,12 @@ androidComponents {
         // have the length of com.termux (10): the Termux packages are rewritten for it byte for byte.
         // TEMPORARY: x86_64 debug builds stay ai.antigem while the x86_64 rootfs is made on the emulator (its backup
         // must have ai.antigem paths). Remove `&& !isX86` once that rootfs is hosted.
-        if (variant.buildType == "debug" && !isX86) variant.applicationId.set("ai.antidev")
+        if (variant.buildType == "debug" && !isX86) {
+            check(debugApplicationId.length == 10) {
+                "debugApplicationId must be 10 characters long (like com.termux), not \"$debugApplicationId\""
+            }
+            variant.applicationId.set(debugApplicationId)
+        }
 
         val amBuildType = if (variant.buildType == "release") "release" else "debug"
         val termuxAm = tasks.register<TermuxAmAssetTask>("termuxAm${variant.name.replaceFirstChar { it.uppercase() }}") {
