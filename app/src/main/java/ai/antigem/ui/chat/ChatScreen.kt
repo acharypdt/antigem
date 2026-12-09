@@ -1176,37 +1176,6 @@ fun ChatScreen(
             trackProjectAsk = st
         }
     }
-    val thinkingPref by viewModel.thinkingPreference.collectAsState()
-    val terminatedToolDialogState by viewModel.terminatedToolDialog.collectAsState()
-    val isConversationsLoading by viewModel.isConversationsLoading.collectAsState()
-    val hasReceivedInitialSync by viewModel.hasReceivedInitialSync.collectAsState()
-    val isLoadingConversation by viewModel.isLoadingConversation.collectAsState()
-    val mcpServers by viewModel.mcpServers.collectAsState()
-    val isMcpLoading by viewModel.isMcpLoading.collectAsState()
-    val isMcpRefreshing by viewModel.isMcpRefreshing.collectAsState()
-    val refreshingMcpServer by viewModel.refreshingMcpServer.collectAsState()
-    val mcpErrorMessage by viewModel.mcpErrorMessage.collectAsState()
-    val mcpStatusMessage by viewModel.mcpStatusMessage.collectAsState()
-
-    val availableCascadePlugins by viewModel.availableCascadePlugins.collectAsState()
-    val isCascadePluginsLoading by viewModel.isCascadePluginsLoading.collectAsState()
-    val installingCascadePluginId by viewModel.installingCascadePluginId.collectAsState()
-
-    val allSkills by viewModel.allSkills.collectAsState()
-    val isSkillsLoading by viewModel.isSkillsLoading.collectAsState()
-    val skillsFilterScope by viewModel.skillsFilterScope.collectAsState()
-
-    val installedPlugins by viewModel.installedPlugins.collectAsState()
-    val isInstalledPluginsLoading by viewModel.isInstalledPluginsLoading.collectAsState()
-
-    val googlePluginsCatalog by viewModel.googlePluginsCatalog.collectAsState()
-    val isGooglePluginsLoading by viewModel.isGooglePluginsLoading.collectAsState()
-    val installingGooglePluginId by viewModel.installingGooglePluginId.collectAsState()
-    val deletingPluginId by viewModel.deletingPluginId.collectAsState()
-
-    val pluginActionStatusMessage by viewModel.pluginActionStatusMessage.collectAsState()
-    val pluginActionErrorMessage by viewModel.pluginActionErrorMessage.collectAsState()
-
     val allSlashCommands by ai.antigem.data.remote.SlashCommandsCache.commands.collectAsState()
     val codexSlashCommands by codexBackend.slashCommands.collectAsState()
     val kiroSlashCommands by kiroBackend.slashCommands.collectAsState()
@@ -1857,6 +1826,41 @@ fun ChatScreen(
         androidx.compose.ui.platform.LocalUriHandler provides safeUriHandler,
         ai.antigem.ui.components.LocalSnackbarHostState provides snackbarHostState
     ) {
+        // Read only inside the chat screen's content, so they are collected here: a local declared outside it is
+        // captured by the content lambda, and that lambda already reads more values than one dex method call can pass
+        // (255 words): D8 wraps the count around and ART then rejects the whole ChatScreenKt class (VerifyError in
+        // ChatScreen). Keeping these 25 in the lambda leaves it inside the limit with room for more.
+        val thinkingPref by viewModel.thinkingPreference.collectAsState()
+        val terminatedToolDialogState by viewModel.terminatedToolDialog.collectAsState()
+        val isConversationsLoading by viewModel.isConversationsLoading.collectAsState()
+        val hasReceivedInitialSync by viewModel.hasReceivedInitialSync.collectAsState()
+        val isLoadingConversation by viewModel.isLoadingConversation.collectAsState()
+        val mcpServers by viewModel.mcpServers.collectAsState()
+        val isMcpLoading by viewModel.isMcpLoading.collectAsState()
+        val isMcpRefreshing by viewModel.isMcpRefreshing.collectAsState()
+        val refreshingMcpServer by viewModel.refreshingMcpServer.collectAsState()
+        val mcpErrorMessage by viewModel.mcpErrorMessage.collectAsState()
+        val mcpStatusMessage by viewModel.mcpStatusMessage.collectAsState()
+
+        val availableCascadePlugins by viewModel.availableCascadePlugins.collectAsState()
+        val isCascadePluginsLoading by viewModel.isCascadePluginsLoading.collectAsState()
+        val installingCascadePluginId by viewModel.installingCascadePluginId.collectAsState()
+
+        val allSkills by viewModel.allSkills.collectAsState()
+        val isSkillsLoading by viewModel.isSkillsLoading.collectAsState()
+        val skillsFilterScope by viewModel.skillsFilterScope.collectAsState()
+
+        val installedPlugins by viewModel.installedPlugins.collectAsState()
+        val isInstalledPluginsLoading by viewModel.isInstalledPluginsLoading.collectAsState()
+
+        val googlePluginsCatalog by viewModel.googlePluginsCatalog.collectAsState()
+        val isGooglePluginsLoading by viewModel.isGooglePluginsLoading.collectAsState()
+        val installingGooglePluginId by viewModel.installingGooglePluginId.collectAsState()
+        val deletingPluginId by viewModel.deletingPluginId.collectAsState()
+
+        val pluginActionStatusMessage by viewModel.pluginActionStatusMessage.collectAsState()
+        val pluginActionErrorMessage by viewModel.pluginActionErrorMessage.collectAsState()
+
         // the theme's wallpaper behind the whole chat screen (TEST: only a few themes have one, see ThemeExtras)
         Box(modifier = Modifier.fillMaxSize().themeWallpaper()) {
             ModalNavigationDrawer(
