@@ -41,7 +41,10 @@ jobs:
 
       - name: Compile Go bridge
         working-directory: agy_ide_bridge
-        run: go build ./...
+        # buildinfo embeds version.json; Gradle copies it there (syncBridgeVersion), so copy it here too.
+        run: |
+          cp ../version.json pkg/buildinfo/version.json
+          go build ./...
 
       - name: Accept Android SDK Licenses
         run: |
