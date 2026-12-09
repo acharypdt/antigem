@@ -328,13 +328,6 @@ private fun ChatJumpButton(
 
 
 
-// Not restartable on purpose: a restart scope makes the Compose compiler wrap this whole body in a lambda that
-// captures every local it reads, and those are now over 255 (262 with the instance), more than a dex method call can
-// pass: D8 then writes an invoke-direct/range whose count wraps around (6) and ART rejects the class (VerifyError,
-// "Rejecting invocation, expected 6 argument registers, method signature has 7 or more") — the chat screen died as
-// soon as Kiro pushed it over. The screen reads its state directly, so it is redrawn by the compiler runtime's
-// ancestor scope instead; splitting it into smaller composables is what would let it be restartable again.
-@NonRestartableComposable
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
