@@ -179,6 +179,7 @@ object JarvisTasks {
         val prompt = (if (hiddenNote.isNotBlank()) PromptExpansion.hidden(hiddenNote) else "") + PromptExpansion.expand(text)
         val id = when (agent) {
             AgentKind.LOCAL -> error("Jarvis can't run tasks in the on-device chat.")
+            AgentKind.KIRO -> error("Jarvis can't run tasks in Kiro yet. Pick Claude Code, Codex, OpenCode or Antigravity.")
             AgentKind.CODEX -> {
                 val b = newCodexBackend()
                 if (b.state.value.isBlocking) b.refreshStatus()
@@ -297,6 +298,7 @@ object JarvisTasks {
         val outgoing = ai.antigem.data.context.GlobalContext.taskFollowUp(PromptExpansion.expand(text))
         when (t.agent) {
             AgentKind.LOCAL -> return "Jarvis can't run tasks in the on-device chat."
+            AgentKind.KIRO -> return "Jarvis can't run tasks in Kiro yet."
             AgentKind.CLAUDE -> {
                 val onScreen = vm.currentConversation.value?.id == t.id
                 if (onScreen) {
@@ -341,6 +343,7 @@ object JarvisTasks {
         val t = find(id) ?: return "No task with that id."
         when (t.agent) {
             AgentKind.LOCAL -> {}
+            AgentKind.KIRO -> {}
             AgentKind.CLAUDE -> {
                 if (vm.currentConversation.value?.id == t.id) vm.claudeBackend.stopStreaming()
                 else ensureBackend(t.id).stopStreaming()
@@ -381,6 +384,7 @@ object JarvisTasks {
     suspend fun fullReply(t: Task): String {
         val msgs = when (t.agent) {
             AgentKind.LOCAL -> emptyList()
+            AgentKind.KIRO -> emptyList()
             AgentKind.CLAUDE -> claudeBackends[t.id]?.messages?.value?.takeIf { it.isNotEmpty() } ?: runCatching { JarvisController.readChat(t.id) }.getOrDefault(emptyList())
             AgentKind.OPENCODE -> openCodeBackends[t.id]?.messages?.value?.takeIf { it.isNotEmpty() } ?: runCatching { JarvisController.readChat(t.id) }.getOrDefault(emptyList())
             AgentKind.CODEX -> codexBackends[t.id]?.messages?.value?.takeIf { it.isNotEmpty() } ?: runCatching { JarvisController.readChat(t.id) }.getOrDefault(emptyList())
@@ -466,6 +470,7 @@ object JarvisTasks {
 
     private fun isRunningNow(t: Task): Boolean = when (t.agent) {
         AgentKind.LOCAL -> false
+        AgentKind.KIRO -> false
         AgentKind.CLAUDE -> claudeBackends[t.id]?.isCurrentChatActivelyRunning?.value == true ||
             (vm.currentConversation.value?.id == t.id && vm.claudeBackend.isCurrentChatActivelyRunning.value)
         AgentKind.AGY -> agyBusy(t.id)
@@ -508,6 +513,7 @@ object JarvisTasks {
         val sig: String
         when (t.agent) {
             AgentKind.LOCAL -> { running = false; sig = "" }
+            AgentKind.KIRO -> { running = false; sig = "" }
             AgentKind.CLAUDE -> {
                 val b = ensureBackend(t.id)
                 running = b.isCurrentChatActivelyRunning.value

@@ -402,10 +402,11 @@ fun ChatScreen(
     val isClaudeChat = currentConv?.agent == ai.antigem.domain.model.AgentKind.CLAUDE
     val isOpenCodeChat = currentConv?.agent == ai.antigem.domain.model.AgentKind.OPENCODE
     val isCodexChat = currentConv?.agent == ai.antigem.domain.model.AgentKind.CODEX
+    val isKiroChat = currentConv?.agent == ai.antigem.domain.model.AgentKind.KIRO
     /** An on-device chat (the app runs the model itself: no server, tools or app context). */
     val isLocalChat = currentConv?.agent == ai.antigem.domain.model.AgentKind.LOCAL
     /** The chat on screen is Antigravity's (its hub, bridge banners and sign-in apply). */
-    val isAgyChat = !isClaudeChat && !isOpenCodeChat && !isCodexChat && !isLocalChat
+    val isAgyChat = !isClaudeChat && !isOpenCodeChat && !isCodexChat && !isKiroChat && !isLocalChat
     val openCodeBackend = viewModel.openCodeBackend
     val openCodePending by openCodeBackend.pendingPermissions.collectAsState()
     val openCodeState by openCodeBackend.state.collectAsState()
@@ -430,6 +431,18 @@ fun ChatScreen(
     var codexSettingsPage by remember { mutableStateOf<ai.antigem.ui.codex.CodexSettingsPage?>(null) }
     LaunchedEffect(Unit) {
         codexBackend.toasts.collect {
+            ai.antigem.ui.components.AppToastHelper.showToast(it, ai.antigem.ui.components.ChatToastType.INFO)
+        }
+    }
+    val kiroBackend = viewModel.kiroBackend
+    val kiroPending by kiroBackend.pendingApprovals.collectAsState()
+    val kiroState by kiroBackend.state.collectAsState()
+    val kiroStatus by kiroBackend.status.collectAsState()
+    val kiroModelsError by kiroBackend.modelsError.collectAsState()
+    var openKiroSettings by remember { mutableStateOf(false) }
+    var kiroSettingsPage by remember { mutableStateOf<ai.antigem.ui.kiro.KiroSettingsPage?>(null) }
+    LaunchedEffect(Unit) {
+        kiroBackend.toasts.collect {
             ai.antigem.ui.components.AppToastHelper.showToast(it, ai.antigem.ui.components.ChatToastType.INFO)
         }
     }
@@ -554,6 +567,7 @@ fun ChatScreen(
             loadMessages = { id ->
                 if (viewModel.openCodeBackend.conversations.value.any { it.id == id }) viewModel.loadOpenCodeMessages(id)
                 else if (viewModel.codexBackend.conversations.value.any { it.id == id }) viewModel.loadCodexMessages(id)
+                else if (viewModel.kiroBackend.conversations.value.any { it.id == id }) viewModel.loadKiroMessages(id)
                 else if (viewModel.localBackend.conversations.value.any { it.id == id }) viewModel.loadLocalMessages(id)
                 else viewModel.loadClaudeMessages(id)
             },
@@ -916,7 +930,37 @@ fun ChatScreen(
             onRetry = { codexBackend.retryConnections() }
         )
     } else null
-    val agentEntries = listOfNotNull(agyEntry, claudeEntry, openCodeEntry, codexEntry)
+    val kiroEntry = if (ai.antigem.domain.model.AgentKind.KIRO in enabledAgents) {
+        ai.antigem.ui.agents.kiroStatusEntry(
+            state = kiroState,
+            status = kiroStatus,
+            serverRestarting = serverRestarting,
+            // installs right away; Settings → Kiro shows the progress
+            onSetup = {
+                kiroBackend.startCliJob("install")
+                kiroSettingsPage = ai.antigem.ui.kiro.KiroSettingsPage.ACCOUNT
+                showSettingsDialog = true
+            },
+            // starts `kiro-cli login`; Settings → Kiro shows the code or the browser link
+            onSignIn = {
+                kiroBackend.startLogin()
+                kiroSettingsPage = ai.antigem.ui.kiro.KiroSettingsPage.ACCOUNT
+                showSettingsDialog = true
+            },
+            onRestartServer = restartLocalServer,
+            onRetry = { kiroBackend.retryConnections() }
+        )
+    } else null
+    val agentEntries = listOfNotNull(agyEntry, claudeEntry, openCodeEntry, codexEntry, kiroEntry)
+
+    // Kiro's "/" commands that open a screen of the app instead of going to Kiro
+    val handleKiroCommand: (ai.antigem.data.agent.kiro.KiroChatBackend.AppCommand) -> Unit = { cmd ->
+        when (cmd) {
+            ai.antigem.data.agent.kiro.KiroChatBackend.AppCommand.MODEL_PICKER -> showModelSelector = true
+            ai.antigem.data.agent.kiro.KiroChatBackend.AppCommand.SETTINGS -> { openKiroSettings = true; showSettingsDialog = true }
+            ai.antigem.data.agent.kiro.KiroChatBackend.AppCommand.NEW_CHAT -> viewModel.startNewChat(ai.antigem.domain.model.AgentKind.KIRO)
+        }
+    }
 
     // Codex's "/" commands that open a screen of the app instead of going to Codex
     val handleCodexCommand: (ai.antigem.data.agent.codex.CodexChatBackend.AppCommand) -> Unit = { cmd ->
@@ -1165,9 +1209,10 @@ fun ChatScreen(
 
     val allSlashCommands by ai.antigem.data.remote.SlashCommandsCache.commands.collectAsState()
     val codexSlashCommands by codexBackend.slashCommands.collectAsState()
+    val kiroSlashCommands by kiroBackend.slashCommands.collectAsState()
     val openCodeSlashCommands by openCodeBackend.slashCommands.collectAsState()
     // each agent's own list (what it really loads: the user's, the plugins' and the project's skills, its commands)
-    val effectiveSlashCommands = if (isClaudeChat) claudeSlashCommands else if (isCodexChat) codexSlashCommands else if (isOpenCodeChat) openCodeSlashCommands else if (isLocalChat) emptyList() else allSlashCommands
+    val effectiveSlashCommands = if (isClaudeChat) claudeSlashCommands else if (isCodexChat) codexSlashCommands else if (isKiroChat) kiroSlashCommands else if (isOpenCodeChat) openCodeSlashCommands else if (isLocalChat) emptyList() else allSlashCommands
 
     // the "/" menu follows the open chat's project
     LaunchedEffect(currentConv?.id, currentConv?.workspaceUri, currentConv?.agent) {
@@ -1560,7 +1605,7 @@ fun ChatScreen(
 
     // The Claude Code-style working row: under the reply for as long as the agent works, but not while it waits for
     // the user (an approval or a question)
-    val waitingForUser = (isClaudeChat && claudePending.isNotEmpty()) || (isOpenCodeChat && openCodePending.isNotEmpty()) || (isCodexChat && codexPending.isNotEmpty()) ||
+    val waitingForUser = (isClaudeChat && claudePending.isNotEmpty()) || (isOpenCodeChat && openCodePending.isNotEmpty()) || (isCodexChat && codexPending.isNotEmpty()) || (isKiroChat && kiroPending.isNotEmpty()) ||
         lastToolCalls.any { it.status == "PENDING_APPROVAL" || it.status == "AWAITING_CHOICE" }
     val showWorkingRow = (isRunningOrStreaming || holdingTail) && !waitingForUser && !footerShown
 
@@ -1590,6 +1635,17 @@ fun ChatScreen(
             displayName = when {
                 isRefreshingModels -> L.chat.screen.loadingModels
                 codexModelsError != null -> L.chat.screen.noModels
+                selectedModelId.isNotBlank() -> selectedModelId
+                else -> L.chat.screen.chooseModel
+            },
+            family = ai.antigem.domain.model.ModelFamily.OTHER
+        )
+    } else if (isKiroChat) {
+        enabledModels.find { it.id == selectedModelId } ?: AiModel(
+            id = selectedModelId.ifBlank { "default" },
+            displayName = when {
+                isRefreshingModels -> L.chat.screen.loadingModels
+                kiroModelsError != null -> L.chat.screen.noModels
                 selectedModelId.isNotBlank() -> selectedModelId
                 else -> L.chat.screen.chooseModel
             },
@@ -1902,7 +1958,8 @@ fun ChatScreen(
                         onClick = { showAccountsDialog = true },
                         openCode = openCodeEntry,
                         codex = codexEntry,
-                        codexEmail = codexAccount?.email
+                        codexEmail = codexAccount?.email,
+                        kiro = kiroEntry
                     )
                 },
                 claudeActions = chatDrawerActions
@@ -2698,6 +2755,23 @@ fun ChatScreen(
                                         secondaryLabel = if (codexState == ai.antigem.data.agent.codex.CodexState.CHECKING) null else L.common.serverLogs,
                                         onSecondary = { showLocalServerOutputDialog = true }
                                     )
+                                } else if (isKiroChat && kiroState != ai.antigem.data.agent.kiro.KiroState.READY) {
+                                    ai.antigem.ui.agents.AgentSetupPrompt(
+                                        agent = ai.antigem.domain.model.AgentKind.KIRO,
+                                        title = when (kiroState) {
+                                            ai.antigem.data.agent.kiro.KiroState.CHECKING -> L.chat.screen.startingKiro
+                                            ai.antigem.data.agent.kiro.KiroState.NOT_INSTALLED -> L.chat.screen.kiroIsNotInstalled
+                                            else -> L.chat.screen.kiroIsUnavailable
+                                        },
+                                        message = if (kiroState == ai.antigem.data.agent.kiro.KiroState.CHECKING)
+                                            L.chat.screen.waitingForTheServerToCome
+                                        else kiroEntry?.detail ?: kiroState.label,
+                                        statusColor = kiroEntry?.color,
+                                        actionLabel = kiroEntry?.action?.label,
+                                        onAction = { kiroEntry?.action?.onClick?.invoke() },
+                                        secondaryLabel = if (kiroState == ai.antigem.data.agent.kiro.KiroState.CHECKING) null else L.common.serverLogs,
+                                        onSecondary = { showLocalServerOutputDialog = true }
+                                    )
                                 } else if (ai.antigem.ui.local.isLocalChatOnScreen() && ai.antigem.ui.local.localStateOnScreen() != ai.antigem.data.agent.local.LocalState.READY) {
                                     val localState = ai.antigem.ui.local.localStateOnScreen()
                                     ai.antigem.ui.agents.AgentSetupPrompt(
@@ -2723,7 +2797,7 @@ fun ChatScreen(
                                         secondaryLabel = L.common.serverLogs,
                                         onSecondary = { showLocalServerOutputDialog = true }
                                     )
-                                } else when (if (isClaudeChat || isOpenCodeChat || isCodexChat || ai.antigem.ui.local.isLocalChatOnScreen()) null else systemConnectionState.status) {
+                                } else when (if (isClaudeChat || isOpenCodeChat || isCodexChat || isKiroChat || ai.antigem.ui.local.isLocalChatOnScreen()) null else systemConnectionState.status) {
                                     ai.antigem.data.remote.SystemStatus.CHECKING_AUTH -> {
                                         ai.antigem.ui.components.NewChatCheckingAuthPromptCard()
                                     }
@@ -2978,7 +3052,7 @@ fun ChatScreen(
                                     if (showWorkingRow) {
                                         item(key = "working_spinner", contentType = "working_spinner") {
                                             ai.antigem.ui.components.AgentWorkingSpinner(
-                                                color = if (isClaudeChat) ai.antigem.ui.components.ClaudeAccent else if (isOpenCodeChat) ai.antigem.ui.components.OpenCodeAccent else if (isCodexChat) ai.antigem.ui.components.CodexAccent else if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.components.LocalAccent else ai.antigem.ui.components.AgyAccent,
+                                                color = if (isClaudeChat) ai.antigem.ui.components.ClaudeAccent else if (isOpenCodeChat) ai.antigem.ui.components.OpenCodeAccent else if (isCodexChat) ai.antigem.ui.components.CodexAccent else if (isKiroChat) ai.antigem.ui.components.KiroAccent else if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.components.LocalAccent else ai.antigem.ui.components.AgyAccent,
                                                 compacting = (isClaudeChat && claudeCompacting) || (isAgyChat && agyCompacting),
                                                 // "Clauding" only in Claude chats
                                                 claude = isClaudeChat,
@@ -3045,6 +3119,7 @@ fun ChatScreen(
                         when {
                             isClaudeChat -> viewModel.claudeBackend.refreshInfoForChat()
                             isCodexChat -> viewModel.codexBackend.refreshSkills()
+                            isKiroChat -> viewModel.kiroBackend.refreshSkills()
                             isOpenCodeChat -> viewModel.openCodeBackend.refreshSlashCommands()
                             systemConnectionState.isHubOnline -> ai.antigem.data.remote.SlashCommandsCache.refresh(agyHubUrl)
                         }
@@ -3069,7 +3144,7 @@ fun ChatScreen(
                     // a Claude command that needs no argument runs on tap (when nothing else is typed and no turn runs);
                     // Antigravity's /compact too (its other commands list no arguments, yet most take a task)
                     val slashRunsOnTap: (ai.antigem.data.remote.SlashCommandItem) -> Boolean = { item ->
-                        (isClaudeChat || (isCodexChat && item.type == "command") ||
+                        (isClaudeChat || ((isCodexChat || isKiroChat) && item.type == "command") ||
                             (isAgyChat && item.type == "command" && item.name.equals(ai.antigem.data.remote.SlashCommandsCache.COMPACT, ignoreCase = true))) &&
                             item.type != "app" && item.type != "plugin" && item.type != "custom" && item.argumentHint.isBlank() &&
                             (slash == null || slash.nothingBefore) && !isActivelyRunning && attachments.isEmpty()
@@ -3090,6 +3165,7 @@ fun ChatScreen(
                                 val before = inputState.text.substring(0, slashIndex)
                                 val appCmd = if (isClaudeChat && item.type == "app") viewModel.claudeBackend.appCommand(item.command) else null
                                 val codexCmd = if (isCodexChat && item.type == "app") viewModel.codexBackend.appCommand(item.command) else null
+                                val kiroCmd = if (isKiroChat && item.type == "app") viewModel.kiroBackend.appCommand(item.command) else null
                                 val agyContext = isAgyChat && item.type == "app" && item.name == ai.antigem.data.remote.SlashCommandsCache.APP_CONTEXT
                                 when {
                                     agyContext -> {
@@ -3103,6 +3179,12 @@ fun ChatScreen(
                                         focusManager.clearFocus(force = true)
                                         keyboardController?.hide()
                                         handleCodexCommand(codexCmd)
+                                    }
+                                    kiroCmd != null -> {
+                                        inputState.setTextAndPlaceCursorAtEnd(before)
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        handleKiroCommand(kiroCmd)
                                     }
                                     appCmd != null -> {
                                         inputState.setTextAndPlaceCursorAtEnd(before)
@@ -3333,9 +3415,11 @@ fun ChatScreen(
                 }
 
                 // Agent prompts docked above the input (both agents): permission requests, then questions
-                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, isClaudeChat, isOpenCodeChat, isCodexChat) {
+                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, kiroPending, isClaudeChat, isOpenCodeChat, isCodexChat, isKiroChat) {
                     if (isCodexChat) {
                         ai.antigem.ui.codex.codexApprovalItems(codexPending, viewModel.codexBackend, messages)
+                    } else if (isKiroChat) {
+                        ai.antigem.ui.kiro.kiroApprovalItems(kiroPending, viewModel.kiroBackend)
                     } else if (isOpenCodeChat) {
                         ai.antigem.ui.opencode.openCodeApprovalItems(openCodePending, viewModel.openCodeBackend)
                     } else if (isClaudeChat) {
@@ -3360,6 +3444,8 @@ fun ChatScreen(
                         items = approvalItems.ifEmpty { lastApprovalItems[0] },
                         onAllowAll = if (isCodexChat) {
                             { codexPending.forEach { viewModel.codexBackend.approve(it.key) } }
+                        } else if (isKiroChat) {
+                            { kiroPending.forEach { viewModel.kiroBackend.approve(it.key, always = true) } }
                         } else if (isOpenCodeChat) {
                             { openCodePending.forEach { viewModel.openCodeBackend.replyPermission(it.id, "once") } }
                         } else if (isClaudeChat) {
@@ -3369,6 +3455,8 @@ fun ChatScreen(
                         },
                         onDenyAll = if (isCodexChat) {
                             { codexPending.forEach { viewModel.codexBackend.deny(it.key) } }
+                        } else if (isKiroChat) {
+                            { kiroPending.forEach { viewModel.kiroBackend.deny(it.key, null) } }
                         } else if (isOpenCodeChat) {
                             { openCodePending.forEach { viewModel.openCodeBackend.replyPermission(it.id, "reject") } }
                         } else if (isClaudeChat) {
@@ -3443,6 +3531,9 @@ fun ChatScreen(
                     if (isCodexChat) {
                         ai.antigem.ui.codex.CodexControlsStrip(viewModel.codexBackend)
                     }
+                    if (isKiroChat) {
+                        ai.antigem.ui.kiro.KiroControlsStrip(viewModel.kiroBackend, onOpenModelPicker = { showModelSelector = true })
+                    }
                     if (ai.antigem.ui.local.isLocalChatOnScreen()) {
                         ai.antigem.ui.local.LocalControlsStripOnScreen()
                     }
@@ -3499,12 +3590,17 @@ fun ChatScreen(
                 if (!isReadOnlyChat) ChatInputBar(
                     isOnline = if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.local.localStateOnScreen() == ai.antigem.data.agent.local.LocalState.READY
                         else if (isCodexChat) codexState != ai.antigem.data.agent.codex.CodexState.OFFLINE && codexState != ai.antigem.data.agent.codex.CodexState.NOT_INSTALLED && codexState != ai.antigem.data.agent.codex.CodexState.DISABLED && codexState != ai.antigem.data.agent.codex.CodexState.OUTDATED
+                        else if (isKiroChat) !kiroState.isBlocking
                         else if (isOpenCodeChat) !openCodeState.isBlocking else if (isClaudeChat) !claudeState.isBlocking else systemConnectionState.canSend,
-                    isAuth = if (ai.antigem.ui.local.isLocalChatOnScreen()) true else if (isCodexChat) codexState != ai.antigem.data.agent.codex.CodexState.SIGNED_OUT else if (isOpenCodeChat) true else if (isClaudeChat) claudeChatState != ai.antigem.data.agent.claude.ClaudeStatus.SIGNED_OUT && claudeChatState != ai.antigem.data.agent.claude.ClaudeStatus.SIGNING_IN else systemConnectionState.isAuth,
+                    isAuth = if (ai.antigem.ui.local.isLocalChatOnScreen()) true else if (isCodexChat) codexState != ai.antigem.data.agent.codex.CodexState.SIGNED_OUT else if (isKiroChat) true else if (isOpenCodeChat) true else if (isClaudeChat) claudeChatState != ai.antigem.data.agent.claude.ClaudeStatus.SIGNED_OUT && claudeChatState != ai.antigem.data.agent.claude.ClaudeStatus.SIGNING_IN else systemConnectionState.isAuth,
                     offlineMessage = if (ai.antigem.ui.local.isLocalChatOnScreen()) L.chat.screen.downloadTheRuntimeAndAModel2
                     else if (isCodexChat) when (codexState) {
                         ai.antigem.data.agent.codex.CodexState.NOT_INSTALLED -> L.chat.screen.codexIsNotInstalledOnThe
                         ai.antigem.data.agent.codex.CodexState.DISABLED, ai.antigem.data.agent.codex.CodexState.OUTDATED -> L.chat.screen.restartTheServerToUseCodex
+                        else -> L.chat.screen.theServerIsOfflineStartIt
+                    } else if (isKiroChat) when (kiroState) {
+                        ai.antigem.data.agent.kiro.KiroState.NOT_INSTALLED -> L.chat.screen.kiroIsNotInstalledOnThe
+                        ai.antigem.data.agent.kiro.KiroState.DISABLED, ai.antigem.data.agent.kiro.KiroState.OUTDATED -> L.chat.screen.restartTheServerToUseKiro
                         else -> L.chat.screen.theServerIsOfflineStartIt
                     } else if (isOpenCodeChat) when (openCodeState) {
                         ai.antigem.data.agent.opencode.OpenCodeState.NOT_INSTALLED -> L.chat.screen.opencodeIsNotInstalledOnThe
@@ -3541,6 +3637,14 @@ fun ChatScreen(
                         val codexCmd = if (isCodexChat && attachments.isEmpty()) viewModel.codexBackend.appCommand(text) else null
                         if (codexCmd != null) {
                             handleCodexCommand(codexCmd)
+                            viewModel.clearDraft(activeConversationKey)
+                            inputState.clearText()
+                            inputExpanded = false
+                            return@ChatInputBar
+                        }
+                        val kiroCmd = if (isKiroChat && attachments.isEmpty()) viewModel.kiroBackend.appCommand(text) else null
+                        if (kiroCmd != null) {
+                            handleKiroCommand(kiroCmd)
                             viewModel.clearDraft(activeConversationKey)
                             inputState.clearText()
                             inputExpanded = false
@@ -3584,9 +3688,9 @@ fun ChatScreen(
                     onAddAttachment = { viewModel.addAttachment(it) },
                     onAttachClick = { showAttachmentSelector = true },
                     isTranscribingAudio = isTranscribingAudio,
-                    speechManager = if (isClaudeChat) viewModel.claudeVoice else if (isCodexChat || isOpenCodeChat || ai.antigem.ui.local.isLocalChatOnScreen()) viewModel.codexVoice else viewModel.speechManager,
+                    speechManager = if (isClaudeChat) viewModel.claudeVoice else if (isKiroChat) viewModel.kiroVoice else if (isCodexChat || isOpenCodeChat || ai.antigem.ui.local.isLocalChatOnScreen()) viewModel.codexVoice else viewModel.speechManager,
                     // Claude, Codex and the on-device chat cannot take audio: a voice note becomes text
-                    voiceNotesAsText = isClaudeChat || isCodexChat || ai.antigem.ui.local.isLocalChatOnScreen(),
+                    voiceNotesAsText = isClaudeChat || isCodexChat || isKiroChat || ai.antigem.ui.local.isLocalChatOnScreen(),
                     // dictation everywhere (the phone or Claude turns speech into text); voice notes (audio the model
                     // hears) only for Antigravity: Claude, Codex, OpenCode and the on-device chat take no audio
                     voiceEnabled = true,
@@ -3686,6 +3790,11 @@ fun ChatScreen(
         ai.antigem.ui.codex.CodexModelSheet(
             viewModel.codexBackend,
             onOpenSettings = { openCodexSettings = true; showSettingsDialog = true }
+        ) { showModelSelector = false }
+    } else if (showModelSelector && isKiroChat) {
+        ai.antigem.ui.kiro.KiroModelSheet(
+            viewModel.kiroBackend,
+            onOpenSettings = { openKiroSettings = true; showSettingsDialog = true }
         ) { showModelSelector = false }
     } else if (showModelSelector && ai.antigem.ui.local.isLocalChatOnScreen()) {
         ai.antigem.ui.local.LocalModelSheet(
@@ -3886,9 +3995,12 @@ fun ChatScreen(
             initialOpenCodePage = openCodeSettingsPage,
             codex = viewModel.codexBackend,
             initialCodexPage = codexSettingsPage,
+            kiro = viewModel.kiroBackend,
+            initialKiroPage = kiroSettingsPage,
             initialSection = requestedSettingsSection
                 ?: if (openOpenCodeSettings) ai.antigem.ui.settings.SettingsSection.OPENCODE
-                else if (openCodexSettings) ai.antigem.ui.settings.SettingsSection.CODEX else null,
+                else if (openCodexSettings) ai.antigem.ui.settings.SettingsSection.CODEX
+                else if (openKiroSettings) ai.antigem.ui.settings.SettingsSection.KIRO else null,
             enabledAgents = enabledAgents,
             isApplyingAgents = isApplyingAgents,
             onApplyAgents = { viewModel.applyAgents(it) },
@@ -3904,6 +4016,8 @@ fun ChatScreen(
                 openCodeSettingsPage = null
                 openCodexSettings = false
                 codexSettingsPage = null
+                openKiroSettings = false
+                kiroSettingsPage = null
             }
         )
     }
@@ -3978,6 +4092,16 @@ fun ChatScreen(
                 scope.launch { drawerState.close() }
                 openCodexSettings = true
                 showSettingsDialog = true
+            },
+            kiro = kiroEntry,
+            kiroFacts = listOfNotNull(
+                kiroStatus?.version?.let { "CLI $it" },
+                if (kiroStatus?.api_key_set == true) L.agents.agentStatusUi.apiKeySaved else L.agents.agentStatusUi.kiroCliLogin
+            ),
+            onKiroSettings = {
+                scope.launch { drawerState.close() }
+                openKiroSettings = true
+                showSettingsDialog = true
             }
         )
     }
@@ -4030,10 +4154,10 @@ fun ChatScreen(
                 Column {
                     Text(
                         text = when {
-                            (isClaudeChat || isOpenCodeChat || isCodexChat) && action.type == MessageActionType.EDIT ->
+                            (isClaudeChat || isOpenCodeChat || isCodexChat || isKiroChat) && action.type == MessageActionType.EDIT ->
                                 L.chat.screen.thisChatGoesBackToRight
-                            isClaudeChat || isOpenCodeChat || isCodexChat ->
-                                L.chat.screen.thisChatGoesBackToRight2(if (isOpenCodeChat) "OpenCode" else if (isCodexChat) L.chat.screen.codex else L.chat.screen.claude)
+                            isClaudeChat || isOpenCodeChat || isCodexChat || isKiroChat ->
+                                L.chat.screen.thisChatGoesBackToRight2(if (isOpenCodeChat) "OpenCode" else if (isCodexChat) L.chat.screen.codex else if (isKiroChat) L.chat.screen.kiro else L.chat.screen.claude)
                             action.type == MessageActionType.EDIT ->
                                 L.chat.screen.editingThisMessageWillDeleteThe
                             else ->
@@ -4068,7 +4192,7 @@ fun ChatScreen(
                 TextButton(
                     onClick = {
                         val target = action.message
-                        if ((isClaudeChat || isOpenCodeChat || isCodexChat) && action.type == MessageActionType.EDIT) {
+                        if ((isClaudeChat || isOpenCodeChat || isCodexChat || isKiroChat) && action.type == MessageActionType.EDIT) {
                             viewModel.editClaudeMessage(target, restoreCode = false) { restoredText ->
                                 inputState.setTextAndPlaceCursorAtEnd(restoredText)
                             }
@@ -4085,7 +4209,7 @@ fun ChatScreen(
                 ) {
                     Text(
                         text = when {
-                            (isClaudeChat || isOpenCodeChat || isCodexChat) && action.type == MessageActionType.EDIT -> L.common.edit
+                            (isClaudeChat || isOpenCodeChat || isCodexChat || isKiroChat) && action.type == MessageActionType.EDIT -> L.common.edit
                             action.type == MessageActionType.EDIT -> L.chat.screen.editDelete
                             else -> L.chat.screen.regenerate
                         },

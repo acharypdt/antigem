@@ -873,6 +873,7 @@ fun ChatHistoryDrawer(
                                 ai.antigem.domain.model.AgentKind.CLAUDE -> L.common.claude
                                 ai.antigem.domain.model.AgentKind.OPENCODE -> L.drawer.chatHistoryDrawer.opencode
                                 ai.antigem.domain.model.AgentKind.CODEX -> L.common.codex
+                                ai.antigem.domain.model.AgentKind.KIRO -> L.common.kiro
                                 ai.antigem.domain.model.AgentKind.LOCAL -> L.common.onDevice
                             }
                             add(agent to label)
@@ -1718,6 +1719,7 @@ private fun ChatHistoryItemRow(
                         ai.antigem.domain.model.AgentKind.CLAUDE -> ai.antigem.ui.components.ClaudeAccent
                         ai.antigem.domain.model.AgentKind.OPENCODE -> ai.antigem.ui.components.OpenCodeAccent
                         ai.antigem.domain.model.AgentKind.CODEX -> ai.antigem.ui.components.CodexAccent
+                        ai.antigem.domain.model.AgentKind.KIRO -> ai.antigem.ui.components.KiroAccent
                         ai.antigem.domain.model.AgentKind.LOCAL -> ai.antigem.ui.components.LocalAccent
                         else -> MaterialTheme.colorScheme.onSurface
                     },

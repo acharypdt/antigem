@@ -156,6 +156,7 @@ fun JarvisSettingsSectionPage(page: JarvisSettingsPage, cardBg: Color, cardBorde
         AgentKind.AGY -> L.common.antigravity
         AgentKind.OPENCODE -> "OpenCode"
         AgentKind.CODEX -> L.common.codex
+        AgentKind.KIRO -> L.common.kiro
         AgentKind.LOCAL -> L.common.onDevice
         null -> L.jarvis.settings.theAgent
     }
@@ -186,6 +187,7 @@ fun JarvisSettingsSectionPage(page: JarvisSettingsPage, cardBg: Color, cardBorde
                         AgentKind.CLAUDE -> vm.claudeBackend.availableModels
                         AgentKind.OPENCODE -> vm.openCodeBackend.availableModels
                         AgentKind.CODEX -> vm.codexBackend.availableModels
+                        AgentKind.KIRO -> vm.kiroBackend.availableModels
                         else -> vm.agyBackend.enabledModels
                     }).collectAsState()
                     val modelId by P.modelId.state.collectAsState()
@@ -259,13 +261,14 @@ fun JarvisSettingsSectionPage(page: JarvisSettingsPage, cardBg: Color, cardBorde
                         }
                         val mcpState = when (agent) {
                             AgentKind.CLAUDE -> claudeServers.firstOrNull { it.name == name }?.status
-                            AgentKind.OPENCODE, AgentKind.CODEX -> null
+                            AgentKind.OPENCODE, AgentKind.CODEX, AgentKind.KIRO -> null
                             else -> agyServers.firstOrNull { it.name == name }?.status
                         }
                         val mcpAdded = when (agent) {
                             AgentKind.CLAUDE -> claudeServers.any { it.name == name }
                             AgentKind.OPENCODE -> name in openCodeServers
                             AgentKind.CODEX -> name in codexServers
+                            AgentKind.KIRO -> false
                             else -> agyServers.any { it.name == name }
                         }
                         JStep(

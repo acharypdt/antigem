@@ -24,7 +24,7 @@ import (
 // with agy's own installer. Repositories are downloaded file by file (or as one archive when the GitHub API is
 // out of requests), so git is not needed.
 //
-//	GET  /?agent=claude|codex|agy|opencode       → {dir, skills:[{id, name, description, path, kind, source?}]}
+//	GET  /?agent=claude|codex|agy|opencode|kiro → {dir, skills:[{id, name, description, path, kind, source?}]}
 //	POST /inspect {source, agent?}               → {repo, ref, subpath, skills:[{path, id, name, description, exists, same_source}], plugin_kinds}
 //	POST /install {agent, source, paths, replace} → {installed:[id], replaced:[id]}   (paths empty = every skill found)
 //	POST /update  {agent, id}                    → {id}   (downloads it again from where it came from)
@@ -113,6 +113,8 @@ func (a *AgentSkills) skillsDir(agent string) (string, error) {
 			return filepath.Join(d, "opencode", "skills"), nil
 		}
 		return filepath.Join(a.home, ".config", "opencode", "skills"), nil
+	case "kiro":
+		return filepath.Join(a.home, ".kiro", "skills"), nil
 	}
 	return "", fmt.Errorf("Unknown agent %q", agent)
 }
@@ -290,7 +292,7 @@ func (a *AgentSkills) remove(ctx context.Context, agent, id string) error {
 		}
 	}
 	target := filepath.Join(dir, id)
-	if agent == "agy" && a.agyOff(id) {
+	if a.offSkill(agent, id) {
 		target = filepath.Join(a.offDir(agent), id) // a turned-off skill waits outside the skills folder
 	}
 	a.mu.Lock()
@@ -328,14 +330,14 @@ func (a *AgentSkills) update(agent, id string) (err error) {
 	if !folderPattern.MatchString(id) {
 		return fmt.Errorf("Invalid skill name: %s", id)
 	}
-	// a turned-off Antigravity skill is updated in the skills folder, then moved aside again
-	off := agent == "agy" && a.agyOff(id)
+	// a turned-off skill (Antigravity, Kiro: moved aside) is updated in the skills folder, then moved back aside
+	off := a.offSkill(agent, id)
 	if off {
-		if err := a.moveAgySkill(id, true); err != nil {
+		if err := a.moveSkill(agent, id, true); err != nil {
 			return err
 		}
 		defer func() {
-			if err2 := a.moveAgySkill(id, false); err == nil {
+			if err2 := a.moveSkill(agent, id, false); err == nil {
 				err = err2
 			}
 		}()
@@ -359,7 +361,7 @@ func (a *AgentSkills) update(agent, id string) (err error) {
 //     folder (loaded as <name>@skills-dir) via "enabledPlugins": {"<name>@skills-dir": false}
 //   - Codex: app-server skills/config/write {path: <SKILL.md>, enabled} ([[skills.config]] in config.toml)
 //   - OpenCode: a "skill.use" deny policy in the bridge's OpenCode config (the skill id is its folder name)
-//   - Antigravity has no switch: a turned-off skill is moved to ~/.antigem/disabled-skills/agy/<id> and back
+//   - Antigravity and Kiro have no switch: a turned-off skill is moved to ~/.antigem/disabled-skills/<agent>/<id> and back
 
 // withState fills in Enabled of [skills] (all true from [list]) and adds Antigravity's turned-off skills.
 func (a *AgentSkills) withState(ctx context.Context, agent string, skills []agentSkill) []agentSkill {
@@ -394,7 +396,7 @@ func (a *AgentSkills) withState(ctx context.Context, agent string, skills []agen
 				}
 			}
 		}
-	case "agy":
+	case "agy", "kiro":
 		for _, s := range a.list(agent, a.offDir(agent)) {
 			s.Enabled = false
 			skills = append(skills, s)
@@ -449,8 +451,8 @@ func (a *AgentSkills) setEnabled(ctx context.Context, agent, id string, enabled 
 			return fmt.Errorf("%s is not installed", id)
 		}
 		return a.Toggles.OpenCodeSet(ctx, id, enabled)
-	case "agy":
-		return a.moveAgySkill(id, enabled)
+	case "agy", "kiro":
+		return a.moveSkill(agent, id, enabled)
 	}
 	return fmt.Errorf("Unknown agent %q", agent)
 }
@@ -603,23 +605,23 @@ func (a *AgentSkills) codexSkillStates(ctx context.Context) map[string]bool {
 	return out
 }
 
-// offDir is where AntiGem keeps an agent's turned-off skills (only Antigravity, which has no switch of its own).
+// offDir is where AntiGem keeps an agent's turned-off skills (only Antigravity and Kiro, which have no switch of their own).
 func (a *AgentSkills) offDir(agent string) string {
 	return filepath.Join(a.home, ".antigem", "disabled-skills", agent)
 }
 
-func (a *AgentSkills) agyOff(id string) bool {
-	_, err := os.Lstat(filepath.Join(a.offDir("agy"), id))
+func (a *AgentSkills) offSkill(agent, id string) bool {
+	_, err := os.Lstat(filepath.Join(a.offDir(agent), id))
 	return err == nil
 }
 
-// moveAgySkill moves an Antigravity skill folder out of its skills folder (off) or back (on).
-func (a *AgentSkills) moveAgySkill(id string, enabled bool) error {
-	dir, err := a.skillsDir("agy")
+// moveSkill moves [agent]'s skill folder out of its skills folder (off) or back (on).
+func (a *AgentSkills) moveSkill(agent, id string, enabled bool) error {
+	dir, err := a.skillsDir(agent)
 	if err != nil {
 		return err
 	}
-	on, off := filepath.Join(dir, id), filepath.Join(a.offDir("agy"), id)
+	on, off := filepath.Join(dir, id), filepath.Join(a.offDir(agent), id)
 	from, to := on, off
 	if enabled {
 		from, to = off, on

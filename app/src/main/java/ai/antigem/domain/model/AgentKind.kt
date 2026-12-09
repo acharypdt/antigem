@@ -6,6 +6,8 @@ enum class AgentKind {
     CLAUDE,
     OPENCODE,
     CODEX,
+    /** AWS Kiro CLI (`kiro-cli acp`, the Agent Client Protocol), normally inside the Ubuntu container. */
+    KIRO,
     /** On-device models run by the app itself (LiteRT-LM): plain chat, no tools (data/agent/local). */
     LOCAL
 }

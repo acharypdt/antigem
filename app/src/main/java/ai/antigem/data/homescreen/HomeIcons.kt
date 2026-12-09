@@ -27,6 +27,7 @@ object HomeIcons {
         AgentKind.CLAUDE -> 0xFFD97757.toInt()
         AgentKind.OPENCODE -> 0xFF10B981.toInt()
         AgentKind.CODEX -> 0xFF8B5CF6.toInt()
+        AgentKind.KIRO -> 0xFF6366F1.toInt()
         AgentKind.LOCAL -> 0xFF0EA5E9.toInt()
     }
 
@@ -35,6 +36,7 @@ object HomeIcons {
         AgentKind.CLAUDE -> "Claude Code"
         AgentKind.OPENCODE -> "OpenCode"
         AgentKind.CODEX -> "Codex"
+        AgentKind.KIRO -> "Kiro"
         AgentKind.LOCAL -> "On-device"
     }
 

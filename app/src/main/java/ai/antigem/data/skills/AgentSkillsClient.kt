@@ -107,6 +107,7 @@ object AgentSkillsClient {
         AgentKind.CODEX -> "codex"
         AgentKind.AGY -> "agy"
         AgentKind.OPENCODE -> "opencode"
+        AgentKind.KIRO -> "kiro"
         // (has no skills; never asked)
         AgentKind.LOCAL -> "local"
     }

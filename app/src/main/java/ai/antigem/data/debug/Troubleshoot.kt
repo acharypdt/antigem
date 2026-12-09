@@ -53,7 +53,7 @@ import java.util.concurrent.TimeUnit
 object Troubleshoot {
     enum class Level { OK, INFO, WARN, BAD }
     enum class Action { RESTART_SERVER, STOP_AGY_PROCESSES, OPEN_SERVERS, OPEN_AGY_CLI, OPEN_AGENTS }
-    enum class Kind { SETUP, NETWORK, BRIDGE, AGY, CLAUDE, OPENCODE, CODEX, INTERNET, PROCESSES }
+    enum class Kind { SETUP, NETWORK, BRIDGE, AGY, CLAUDE, OPENCODE, CODEX, KIRO, INTERNET, PROCESSES }
 
     data class Finding(
         val level: Level,
@@ -290,6 +290,7 @@ object Troubleshoot {
         AgentKind.CLAUDE -> L.common.claudeCode
         AgentKind.OPENCODE -> "OpenCode"
         AgentKind.CODEX -> L.common.codex
+        AgentKind.KIRO -> L.common.kiro
         AgentKind.LOCAL -> "On-device"
     }
 
@@ -654,7 +655,8 @@ object Troubleshoot {
         val client = AgyBridgeService.instance.client.newBuilder()
             .readTimeout(30, TimeUnit.SECONDS).callTimeout(35, TimeUnit.SECONDS).build()
         val kinds = listOf(AgentKind.AGY to "/api/agy/cli", AgentKind.CLAUDE to "/api/claude/status",
-            AgentKind.OPENCODE to "/api/opencode/status", AgentKind.CODEX to "/api/codex/status")
+            AgentKind.OPENCODE to "/api/opencode/status", AgentKind.CODEX to "/api/codex/status",
+            AgentKind.KIRO to "/api/kiro/status")
         kinds.filter { it.first in f.agentsOn }.map { (kind, path) ->
             async {
                 val on = kind in f.agentsOn
@@ -691,6 +693,7 @@ object Troubleshoot {
                 AgentKind.CLAUDE -> Kind.CLAUDE
                 AgentKind.OPENCODE -> Kind.OPENCODE
                 AgentKind.CODEX -> Kind.CODEX
+                AgentKind.KIRO -> Kind.KIRO
                 // (not a server agent: never in the list above)
                 AgentKind.LOCAL -> Kind.AGY
             }
