@@ -153,6 +153,12 @@ type Manager struct {
 	installed  bool
 	verChecked bool
 
+	// The scratch `session/new` answer that carries Kiro's model list, kept for the life of the process (a restart
+	// means new credentials or settings, so it is taken again).
+	modelsMu  sync.Mutex
+	modelsGen int64
+	modelsRaw json.RawMessage
+
 	jobMu sync.Mutex
 	job   *installJob
 }
@@ -648,6 +654,38 @@ func (m *Manager) Call(ctx context.Context, method string, params json.RawMessag
 		return json.RawMessage("null"), nil
 	}
 	return m.call(ctx, p, method, prm)
+}
+
+// Models returns a scratch `session/new` answer. Kiro only lists its models (V3: `configOptions`, older: `models`)
+// inside a session, so the app asks for one before any chat starts. The answer is cached per process: a restart picks
+// up new credentials or settings, and every other change needs a restart too.
+func (m *Manager) Models(ctx context.Context) (json.RawMessage, error) {
+	m.modelsMu.Lock()
+	defer m.modelsMu.Unlock()
+	p, err := m.Ensure(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	gen := m.gen
+	m.mu.Unlock()
+	if len(m.modelsRaw) > 0 && m.modelsGen == gen {
+		return m.modelsRaw, nil
+	}
+	params, err := json.Marshal(map[string]interface{}{
+		"cwd":        m.workDir(),
+		"mcpServers": []interface{}{},
+	})
+	if err != nil {
+		return nil, err
+	}
+	res, err := m.call(ctx, p, "session/new", json.RawMessage(params))
+	if err != nil {
+		return nil, err
+	}
+	m.modelsRaw = append(json.RawMessage(nil), res...)
+	m.modelsGen = gen
+	return res, nil
 }
 
 func (m *Manager) readLoop(p *process, r io.Reader) {

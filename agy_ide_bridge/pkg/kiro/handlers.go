@@ -15,6 +15,7 @@ import (
 //	POST /api/kiro/start                   start `kiro-cli acp` (no-op when running)
 //	POST /api/kiro/restart                 restart it (running turns end)
 //	POST /api/kiro/rpc {"method","params","timeout_ms"?}   one ACP method → {"success","result"|"error"}
+//	POST /api/kiro/models                  a scratch session/new, whose result carries Kiro's models
 //	GET  /api/kiro/requests                server→client requests waiting for an answer (tool approvals)
 //	POST /api/kiro/requests/{key}/reply {"result"} | {"error":{"code","message"}}
 //	GET  /api/kiro/ws?since=N              WebSocket: every notification and request, sequence-numbered
@@ -29,6 +30,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.serveWS(w, r)
 	case path == "/rpc" && r.Method == http.MethodPost:
 		m.handleRPC(w, r)
+	case path == "/models" && r.Method == http.MethodPost:
+		m.handleModels(w, r)
 	case path == "/requests" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "requests": m.PendingRequests()})
 	case strings.HasPrefix(path, "/requests/") && strings.HasSuffix(path, "/reply") && r.Method == http.MethodPost:
@@ -145,6 +148,32 @@ func (m *Manager) handleRPC(w http.ResponseWriter, r *http.Request) {
 	seq := m.nextSeq
 	m.evMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "result": res, "seq": seq})
+}
+
+func (m *Manager) handleModels(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	res, err := m.Models(ctx)
+	if err != nil {
+		resp := map[string]interface{}{"success": false, "error": err.Error()}
+		var rpcErr *RPCError
+		if errors.As(err, &rpcErr) {
+			resp["error"] = rpcErr.Message
+			resp["code"] = rpcErr.Code
+			if len(rpcErr.Data) > 0 {
+				resp["data"] = rpcErr.Data
+			}
+		} else {
+			// the server could not be reached at all (not installed, did not start, exited)
+			resp["kiro_unavailable"] = true
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	if len(res) == 0 {
+		res = json.RawMessage("null")
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "result": res})
 }
 
 func (m *Manager) handleReply(w http.ResponseWriter, r *http.Request, key string) {

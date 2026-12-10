@@ -286,7 +286,7 @@ class KiroChatBackend(
                                 else "Kiro $action failed"
                             )
                             refreshStatus()
-                            if (ok && action != "login") refreshModels()
+                            if (ok) refreshModels()
                             break
                         }
                     }
@@ -310,9 +310,12 @@ class KiroChatBackend(
 
     fun refreshModels() {
         backendScope.launch {
+            if (_isRefreshingModels.value) return@launch
             _isRefreshingModels.value = true
-            val st = client.status().getOrNull()
-            if (st != null) _status.value = st
+            _modelsError.value = null
+            client.models()
+                .onSuccess { applySessionInfo(it) }
+                .onFailure { e -> _modelsError.value = e.message ?: "Kiro did not list its models" }
             _isRefreshingModels.value = false
         }
     }
@@ -599,7 +602,9 @@ class KiroChatBackend(
             if (call != null) {
                 call.seq?.let { loadBarrier[chat.sessionId] = it }
                 loadedSessions.add(chat.sessionId)
-                applySessionInfo(call.result)
+                val current = applySessionInfo(call.result)
+                _selectedModelId.value.takeIf { it.isNotBlank() && it != current }
+                    ?.let { model -> setModelOnSession(chat.sessionId, model) }
                 return chat.sessionId
             }
             Log.w(TAG, "session/load failed, starting a new session: ${r.exceptionOrNull()?.message}")
@@ -609,6 +614,9 @@ class KiroChatBackend(
             buildJsonObject {
                 put("cwd", cwd)
                 put("mcpServers", JsonArray(emptyList()))
+                _selectedModelId.value.takeIf { it.isNotBlank() }?.let { model ->
+                    put("_meta", buildJsonObject { put("kiro", buildJsonObject { put("modelId", model) }) })
+                }
             },
             timeoutMs = 120_000
         )
@@ -616,31 +624,67 @@ class KiroChatBackend(
         val value = call.result.obj()
         val sid = value.str("sessionId") ?: return null
         loadedSessions.add(sid)
-        applySessionInfo(call.result)
-        _selectedModelId.value.takeIf { it.isNotBlank() }?.let { model ->
-            client.rpc("session/set_model", buildJsonObject { put("sessionId", sid); put("modelId", model) })
-        }
+        val current = applySessionInfo(call.result)
+        _selectedModelId.value.takeIf { it.isNotBlank() && it != current }?.let { model -> setModelOnSession(sid, model) }
         return sid
     }
 
-    /** Reads the models / modes a `session/new` or `session/load` answer carries. */
-    private fun applySessionInfo(result: JsonElement) {
-        val o = result.obj() ?: return
+    /**
+     * Changes the model of a loaded session. Kiro CLI 3.x advertises it as the "model" config option
+     * (`session/set_config_option`); older builds take `session/set_model`.
+     */
+    private suspend fun setModelOnSession(sessionId: String, modelId: String) {
+        val base = buildJsonObject { put("sessionId", sessionId); put("configId", "model"); put("value", modelId) }
+        if (client.rpc("session/set_config_option", base).isSuccess) return
+        if (client.rpc("session/set_config_option", buildJsonObject {
+                put("sessionId", sessionId); put("configId", "model"); put("type", "id"); put("value", modelId)
+            }).isSuccess) return
+        client.rpc("session/set_model", buildJsonObject { put("sessionId", sessionId); put("modelId", modelId) })
+    }
+
+    /**
+     * Reads the models a `session/new` / `session/load` answer (or a `config_option_update`) carries. Kiro CLI 3.x
+     * lists them as a `configOptions` entry (`category` / `configId` "model"); older builds send `models`.
+     */
+    private fun applySessionInfo(result: JsonElement): String? {
+        val o = result.obj() ?: return null
         val models = o.o("models")
-        val list = models?.a("availableModels").orEmpty().mapNotNull { item ->
-            val m = item.obj() ?: return@mapNotNull null
-            val id = m.str("modelId") ?: m.str("id") ?: return@mapNotNull null
-            AiModel(
-                id = id,
-                displayName = m.str("name")?.ifBlank { null } ?: id,
-                family = if (id.contains("claude", ignoreCase = true)) ModelFamily.CLAUDE else ModelFamily.OTHER,
-                description = m.str("description").orEmpty()
-            )
+        var list = models?.a("availableModels").orEmpty().mapNotNull { modelEntry(it) }
+        var current = models?.str("currentModelId")
+        if (list.isEmpty()) {
+            val modelOption = o.a("configOptions").orEmpty().mapNotNull { it.obj() }.firstOrNull {
+                it.str("category") == "model" || it.str("configId") == "model" || it.str("id") == "model"
+            }
+            if (modelOption != null) {
+                if (current.isNullOrBlank()) current = modelOption.str("currentValue")
+                list = modelOption.a("options").orEmpty().flatMap { option ->
+                    val grouped = option.obj()?.a("options")
+                    if (grouped != null) grouped.mapNotNull { modelEntry(it) }
+                    else listOfNotNull(modelEntry(option))
+                }
+            }
         }
-        if (list.isNotEmpty()) _availableModels.value = list
-        models?.str("currentModelId")?.takeIf { it.isNotBlank() && _selectedModelId.value.isBlank() }?.let {
-            _selectedModelId.value = it
+        if (list.isNotEmpty()) {
+            _availableModels.value = list
+            _modelsError.value = null
         }
+        current?.takeIf { it.isNotBlank() }?.let { cur ->
+            val picked = _selectedModelId.value
+            if (picked.isBlank() || list.none { it.id == picked }) _selectedModelId.value = cur
+        }
+        return current?.takeIf { it.isNotBlank() }
+    }
+
+    /** One model of an ACP answer: `value`/`name` in a V3 config option, `modelId`/`name` in the older `models`. */
+    private fun modelEntry(item: JsonElement): AiModel? {
+        val m = item.obj() ?: return null
+        val id = m.str("value") ?: m.str("modelId") ?: m.str("id") ?: return null
+        return AiModel(
+            id = id,
+            displayName = m.str("name")?.ifBlank { null } ?: id,
+            family = if (id.contains("claude", ignoreCase = true)) ModelFamily.CLAUDE else ModelFamily.OTHER,
+            description = m.str("description").orEmpty()
+        )
     }
 
     private fun applyUpdate(sessionId: String, update: JsonObject) {
@@ -685,6 +729,8 @@ class KiroChatBackend(
                 }
                 if (commands.isNotEmpty()) _slashCommands.value = BUILTIN_COMMANDS + commands
             }
+            // Kiro CLI 3.x sends the complete option list whenever the models (or other options) change.
+            "config_option_update" -> applySessionInfo(update)
         }
     }
 
@@ -807,9 +853,7 @@ class KiroChatBackend(
         backendScope.launch(worker) {
             saveChat(chat.copy(modelId = modelId))
             val sid = chat.sessionId
-            if (sid.isNotBlank() && sid in loadedSessions) {
-                client.rpc("session/set_model", buildJsonObject { put("sessionId", sid); put("modelId", modelId) })
-            }
+            if (sid.isNotBlank() && sid in loadedSessions) setModelOnSession(sid, modelId)
         }
     }
 

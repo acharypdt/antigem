@@ -112,6 +112,8 @@ fun KiroSettingsScreen(backend: KiroChatBackend, page: KiroSettingsPage = KiroSe
     val job by backend.cliJob.collectAsState()
     val selected by backend.selectedModelId.collectAsState()
     val models by backend.availableModels.collectAsState()
+    val modelsError by backend.modelsError.collectAsState()
+    val refreshingModels by backend.isRefreshingModels.collectAsState()
     val jobRunning = job?.running == true
     var loading by remember { mutableStateOf(false) }
     var restarting by remember { mutableStateOf(false) }
@@ -131,6 +133,7 @@ fun KiroSettingsScreen(backend: KiroChatBackend, page: KiroSettingsPage = KiroSe
         backend.refreshCliJob()
         reload()
     }
+    LaunchedEffect(page) { if (page == KiroSettingsPage.MODELS) backend.refreshModels() }
     LaunchedEffect(jobRunning) { if (!jobRunning && job != null) backend.refreshStatus() }
 
     fun open(url: String) = runCatching {
@@ -358,7 +361,20 @@ fun KiroSettingsScreen(backend: KiroChatBackend, page: KiroSettingsPage = KiroSe
                 IconButton(onClick = { backend.refreshModels() }) { Icon(Icons.Outlined.Refresh, L.common.refresh) }
             }
             Spacer(Modifier.height(8.dp))
-            if (models.isEmpty()) Text(
+            modelsError?.let {
+                Text(
+                    it, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+            }
+            if (models.isEmpty() && refreshingModels) Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), color = KiroAccent, strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    L.kiro.settings.loadingModels, fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
+            } else if (models.isEmpty()) Text(
                 L.kiro.settings.modelsAppearWhenAChatStarts,
                 fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
             ) else models.forEach { m ->

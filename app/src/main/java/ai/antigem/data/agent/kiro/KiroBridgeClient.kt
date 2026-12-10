@@ -145,6 +145,23 @@ class KiroBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.i
     /** Sends an ACP notification (e.g. `session/cancel`). */
     suspend fun notify(method: String, params: JsonElement): Result<Unit> = rpc(method, params).map { }
 
+    /**
+     * A scratch `session/new` answer. Kiro lists its models only inside a session (V3: `configOptions`, older:
+     * `models`), so this is how the picker fills before a chat starts. The bridge keeps the one it made.
+     */
+    suspend fun models(): Result<JsonElement> = runCatching {
+        val o = KiroJson.parseToJsonElement(execute(post("/models", JsonObject(emptyMap())))).obj()
+            ?: error("bad answer from the server")
+        if (o.bool("success") != true) {
+            throw KiroRpcException(
+                o.str("error")?.take(400) ?: "Kiro did not list its models",
+                code = o.long("code")?.toInt(),
+                unavailable = o.bool("kiro_unavailable") == true
+            )
+        }
+        o["result"] ?: JsonNull
+    }
+
     /** Answers a waiting request (a tool approval) with [result]. */
     suspend fun reply(key: String, result: JsonElement): Result<Unit> = runCatching {
         val o = KiroJson.parseToJsonElement(execute(post("/requests/$key/reply", buildJsonObject { put("result", result) }))).obj()

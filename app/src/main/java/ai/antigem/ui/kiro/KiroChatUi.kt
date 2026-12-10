@@ -128,7 +128,7 @@ fun KiroControlsStrip(backend: KiroChatBackend, onOpenModelPicker: () -> Unit) {
     }
 }
 
-/** Kiro's model picker: the models the running session listed (Kiro has no standalone model list). */
+/** Kiro's model picker: the models Kiro listed in a session (the bridge opens a scratch one when there is no chat). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun KiroModelSheet(backend: KiroChatBackend, onOpenSettings: () -> Unit, onDismiss: () -> Unit) {
