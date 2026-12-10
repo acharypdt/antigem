@@ -158,6 +158,14 @@ type Manager struct {
 	modelsMu  sync.Mutex
 	modelsGen int64
 	modelsRaw json.RawMessage
+	// engine is "" for the CLI's default harness, or the --agent-engine value a failed default fell back to.
+	engine string
+
+	// Kiro leaves the `model` option out of the `session/new` answer and pushes it in a `config_option_update`
+	// notification a moment later. The models endpoint waits for that one (cfgMu).
+	cfgMu    sync.Mutex
+	cfgBySID map[string]json.RawMessage
+	cfgWait  map[string]chan struct{}
 
 	jobMu sync.Mutex
 	job   *installJob
@@ -182,6 +190,8 @@ func NewManager(homeDir, workspaceDir, binPath string) *Manager {
 		subs:         make(map[*subscriber]struct{}),
 		pending:      make(map[string]*PendingRequest),
 		pendingIDs:   make(map[string]string),
+		cfgBySID:     make(map[string]json.RawMessage),
+		cfgWait:      make(map[string]chan struct{}),
 	}
 	// In a phone's own environment Kiro's Linux build cannot start, so that is the default there; in the Ubuntu
 	// chroot (or on a server) /etc/os-release exists and Kiro runs directly.
@@ -451,7 +461,7 @@ func (m *Manager) Ensure(ctx context.Context) (*process, error) {
 func (m *Manager) start() (*process, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
-	cmd, err := m.execCommand(ctx, "acp")
+	cmd, err := m.execCommand(ctx, m.acpArgs()...)
 	if err != nil {
 		return nil, err
 	}
@@ -542,12 +552,22 @@ func (m *Manager) onExit(p *process) {
 	}
 	m.evMu.Unlock()
 
+	// the sessions of the dead process are gone with it, and so are the options it pushed for them
+	m.cfgMu.Lock()
+	m.cfgBySID = make(map[string]json.RawMessage)
+	for sid, ch := range m.cfgWait {
+		delete(m.cfgWait, sid)
+		close(ch)
+	}
+	m.cfgMu.Unlock()
+
 	errText := ""
 	if code := p.cmd.ProcessState; code != nil && !code.Success() {
 		errText = code.String()
 		if logs := m.recentLogs(4); len(logs) > 0 {
 			errText += ": " + strings.Join(logs, " | ")
 		}
+		m.addLog("kiro-cli exited: " + errText)
 	}
 	m.broadcastState("exited", errText)
 }
@@ -656,12 +676,69 @@ func (m *Manager) Call(ctx context.Context, method string, params json.RawMessag
 	return m.call(ctx, p, method, prm)
 }
 
+// acpArgs is how `kiro-cli acp` starts: the CLI's default harness, or the fallback engine a failed default picked.
+func (m *Manager) acpArgs() []string {
+	if engine := m.currentEngine(); engine != "" {
+		return []string{"acp", "--agent-engine=" + engine}
+	}
+	return []string{"acp"}
+}
+
+func (m *Manager) currentEngine() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.engine
+}
+
+func (m *Manager) setEngine(engine string) {
+	m.mu.Lock()
+	m.engine = engine
+	m.mu.Unlock()
+}
+
+// processGone reports whether err means the ACP process died (a restart, a crash, or a harness that cannot run here).
+func processGone(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "exited") || strings.Contains(s, "not running")
+}
+
 // Models returns a scratch `session/new` answer. Kiro only lists its models (V3: `configOptions`, older: `models`)
 // inside a session, so the app asks for one before any chat starts. The answer is cached per process: a restart picks
 // up new credentials or settings, and every other change needs a restart too.
 func (m *Manager) Models(ctx context.Context) (json.RawMessage, error) {
 	m.modelsMu.Lock()
 	defer m.modelsMu.Unlock()
+	if j := m.currentJob(); j != nil {
+		j.mu.Lock()
+		running, kind := j.Running, j.Kind
+		j.mu.Unlock()
+		if running {
+			return nil, fmt.Errorf("Kiro is still %s; wait for it to finish, then refresh", kind)
+		}
+	}
+	res, err := m.modelsOnce(ctx)
+	if err != nil && processGone(err) {
+		// Install / update / login stops the old process as it finishes: one fresh try is enough.
+		m.Stop()
+		res, err = m.modelsOnce(ctx)
+	}
+	if err != nil && processGone(err) && m.currentEngine() == "" {
+		// The default harness died here (some phone/proot setups): the older harness cannot list models, but chat can
+		// still run until Kiro fixes the newer one for this environment.
+		m.Stop()
+		m.setEngine("v2")
+		res, err = m.modelsOnce(ctx)
+		if err != nil {
+			m.setEngine("")
+		}
+	}
+	return res, err
+}
+
+func (m *Manager) modelsOnce(ctx context.Context) (json.RawMessage, error) {
 	p, err := m.Ensure(ctx)
 	if err != nil {
 		return nil, err
@@ -683,9 +760,32 @@ func (m *Manager) Models(ctx context.Context) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	m.modelsRaw = append(json.RawMessage(nil), res...)
-	m.modelsGen = gen
+	res = m.awaitConfigOptions(ctx, sessionIDOf(res), res, configUpdateWait)
+	// only a complete answer is worth keeping: the next refresh asks again for a session whose options never arrived
+	if hasModelOption(res) {
+		m.modelsRaw = append(json.RawMessage(nil), res...)
+		m.modelsGen = gen
+	}
 	return res, nil
+}
+
+// hasModelOption reports whether an answer carries Kiro's `model` select.
+func hasModelOption(res json.RawMessage) bool {
+	var o struct {
+		ConfigOptions []map[string]json.RawMessage `json:"configOptions"`
+	}
+	if json.Unmarshal(res, &o) != nil {
+		return false
+	}
+	for _, c := range o.ConfigOptions {
+		for _, k := range []string{"category", "id", "configId"} {
+			var v string
+			if json.Unmarshal(c[k], &v) == nil && v == "model" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (m *Manager) readLoop(p *process, r io.Reader) {
@@ -765,9 +865,94 @@ func (m *Manager) onServerRequest(p *process, msg wireMessage, line []byte) {
 }
 
 func (m *Manager) onNotification(msg wireMessage, line []byte) {
+	m.noteConfigUpdate(msg)
 	m.evMu.Lock()
 	defer m.evMu.Unlock()
 	m.appendLocked(line, "")
+}
+
+// configUpdateWait is how long /models waits for Kiro to push the model option after `session/new`.
+const configUpdateWait = 5 * time.Second
+
+// noteConfigUpdate remembers the latest complete option list per session, so a `session/new` answer can be completed
+// with the `model` option Kiro advertises just after it.
+func (m *Manager) noteConfigUpdate(msg wireMessage) {
+	if msg.Method != "session/update" {
+		return
+	}
+	var p struct {
+		SessionID string `json:"sessionId"`
+		Update    struct {
+			SessionUpdate string          `json:"sessionUpdate"`
+			ConfigOptions json.RawMessage `json:"configOptions"`
+		} `json:"update"`
+	}
+	if json.Unmarshal(msg.Params, &p) != nil || p.Update.SessionUpdate != "config_option_update" ||
+		p.SessionID == "" || len(p.Update.ConfigOptions) == 0 || string(p.Update.ConfigOptions) == "null" {
+		return
+	}
+	m.cfgMu.Lock()
+	m.cfgBySID[p.SessionID] = append(json.RawMessage(nil), p.Update.ConfigOptions...)
+	ch := m.cfgWait[p.SessionID]
+	delete(m.cfgWait, p.SessionID)
+	m.cfgMu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+// configOptionsFor returns the pushed option list for a session, or nil when Kiro has not sent one.
+func (m *Manager) configOptionsFor(sid string) json.RawMessage {
+	m.cfgMu.Lock()
+	defer m.cfgMu.Unlock()
+	return m.cfgBySID[sid]
+}
+
+// awaitConfigOptions completes a `session/new` answer with the options Kiro advertises right after it. Kiro leaves
+// the `model` select out of the answer and sends it as a `config_option_update` a few milliseconds later.
+func (m *Manager) awaitConfigOptions(ctx context.Context, sid string, res json.RawMessage, wait time.Duration) json.RawMessage {
+	if sid == "" || len(res) == 0 {
+		return res
+	}
+	opts := m.configOptionsFor(sid)
+	if opts == nil {
+		ch := make(chan struct{})
+		m.cfgMu.Lock()
+		if existing := m.cfgBySID[sid]; existing != nil {
+			opts = existing
+		} else {
+			m.cfgWait[sid] = ch
+		}
+		m.cfgMu.Unlock()
+		if opts == nil {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ch:
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+			timer.Stop()
+			m.cfgMu.Lock()
+			if m.cfgWait[sid] == ch {
+				delete(m.cfgWait, sid)
+			}
+			m.cfgMu.Unlock()
+			opts = m.configOptionsFor(sid)
+		}
+	}
+	if opts == nil {
+		return res
+	}
+	var out map[string]json.RawMessage
+	if json.Unmarshal(res, &out) != nil {
+		return res
+	}
+	out["configOptions"] = opts
+	merged, err := json.Marshal(out)
+	if err != nil {
+		return res
+	}
+	return merged
 }
 
 // ReplyRequest answers a pending server→client request (exactly one of result / rpcErr).

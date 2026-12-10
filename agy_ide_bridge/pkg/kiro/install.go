@@ -132,17 +132,19 @@ kiro-cli login --use-device-flow`
 	} else {
 		code = m.runScript(ctx, j, script)
 	}
-	j.mu.Lock()
-	j.Running, j.ExitCode = false, &code
-	j.mu.Unlock()
 	j.logf("done (exit %d)", code)
-	// install/update replaced the binary and login changed who it is: the next chat starts a fresh process
+	// install/update replaced the binary and login changed who it is: the next chat starts a fresh process.
+	// Stop before saying "done": the app refreshes its model list the moment it sees the job finished, and a
+	// process stopped after that request started would answer "kiro-cli exited".
 	m.Stop()
 	if j.Kind != "login" {
 		m.verMu.Lock()
 		m.verChecked = false
 		m.verMu.Unlock()
 	}
+	j.mu.Lock()
+	j.Running, j.ExitCode = false, &code
+	j.mu.Unlock()
 }
 
 var (

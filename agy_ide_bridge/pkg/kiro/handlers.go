@@ -155,10 +155,24 @@ func (m *Manager) handleModels(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	res, err := m.Models(ctx)
 	if err != nil {
-		resp := map[string]interface{}{"success": false, "error": err.Error()}
+		msg := err.Error()
 		var rpcErr *RPCError
 		if errors.As(err, &rpcErr) {
-			resp["error"] = rpcErr.Message
+			msg = rpcErr.Message
+		}
+		lower := strings.ToLower(msg)
+		if strings.Contains(lower, "authentication required") || strings.Contains(lower, "not logged in") ||
+			strings.Contains(lower, "not signed in") {
+			msg = "Kiro is not signed in. Open Settings → Kiro → Account and sign in, then refresh."
+		} else if logs := m.recentLogs(4); len(logs) > 0 {
+			// The phone's log is the only place the harness says why it died.
+			msg += " — " + strings.Join(logs, " | ")
+		}
+		if len(msg) > 900 {
+			msg = msg[:900]
+		}
+		resp := map[string]interface{}{"success": false, "error": msg}
+		if rpcErr != nil {
 			resp["code"] = rpcErr.Code
 			if len(rpcErr.Data) > 0 {
 				resp["data"] = rpcErr.Data

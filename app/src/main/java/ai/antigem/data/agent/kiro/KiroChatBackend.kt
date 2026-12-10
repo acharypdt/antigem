@@ -688,6 +688,12 @@ class KiroChatBackend(
     }
 
     private fun applyUpdate(sessionId: String, update: JsonObject) {
+        // Kiro pushes the complete option list just after a session starts, before the first turn: keep the model list
+        // even when no reply is streaming.
+        if (update.str("sessionUpdate") == "config_option_update") {
+            applySessionInfo(update)
+            return
+        }
         val conversationId = sessionToChat[sessionId]
             ?: live.entries.firstOrNull { it.value.sessionId == sessionId }?.key
             ?: return
@@ -729,8 +735,6 @@ class KiroChatBackend(
                 }
                 if (commands.isNotEmpty()) _slashCommands.value = BUILTIN_COMMANDS + commands
             }
-            // Kiro CLI 3.x sends the complete option list whenever the models (or other options) change.
-            "config_option_update" -> applySessionInfo(update)
         }
     }
 
