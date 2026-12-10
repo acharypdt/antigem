@@ -130,6 +130,8 @@ kiro-cli login --use-device-flow`
 		// no container, no Kiro: say why instead of failing with "command not found" inside it
 		j.logf("%v", err)
 	} else {
+		// Kiro's installer and login use HTTPS: a container without ca-certificates cannot even download it
+		j.logf("%s", m.repairCerts())
 		code = m.runScript(ctx, j, script)
 	}
 	j.logf("done (exit %d)", code)

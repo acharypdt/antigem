@@ -167,6 +167,10 @@ type Manager struct {
 	cfgBySID map[string]json.RawMessage
 	cfgWait  map[string]chan struct{}
 
+	// CA certificates for Kiro's runtime: checked once per bridge life (certsMu).
+	certsMu sync.Mutex
+	certsOK bool
+
 	jobMu sync.Mutex
 	job   *installJob
 }
@@ -281,6 +285,11 @@ func (m *Manager) writeRunner() error {
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString("# Written by the AntiGem bridge on every Kiro start; changes are overwritten.\n")
 	b.WriteString("export PATH=\"$HOME/.local/bin:/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:$PATH\"\n")
+	// Kiro's runtime reads /etc/ssl/certs; the bridge keeps a bundle in the (bind-mounted) home for environments
+	// where that directory is empty or missing.
+	if bundle, err := m.writeCABundle(); err == nil {
+		b.WriteString("if [ -s " + shellQuote(bundle) + " ]; then export SSL_CERT_FILE=" + shellQuote(bundle) + "; fi\n")
+	}
 	if api := readConfig(m.HomeDir).APIKey; api != "" {
 		b.WriteString("export KIRO_API_KEY=" + shellQuote(api) + "\n")
 	}
@@ -459,6 +468,8 @@ func (m *Manager) Ensure(ctx context.Context) (*process, error) {
 }
 
 func (m *Manager) start() (*process, error) {
+	// Kiro (Bun) needs /etc/ssl/certs before it can talk to its service; a fresh container has none.
+	m.repairCerts()
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 	cmd, err := m.execCommand(ctx, m.acpArgs()...)
@@ -563,11 +574,14 @@ func (m *Manager) onExit(p *process) {
 
 	errText := ""
 	if code := p.cmd.ProcessState; code != nil && !code.Success() {
-		errText = code.String()
-		if logs := m.recentLogs(4); len(logs) > 0 {
+		state := code.String()
+		logs := m.recentLogs(4)
+		// one clean log line: the state box shows the ring itself, so never fold old lines into a new one
+		m.addLog("kiro-cli exited: " + state)
+		errText = state
+		if len(logs) > 0 {
 			errText += ": " + strings.Join(logs, " | ")
 		}
-		m.addLog("kiro-cli exited: " + errText)
 	}
 	m.broadcastState("exited", errText)
 }
@@ -720,6 +734,11 @@ func (m *Manager) Models(ctx context.Context) (json.RawMessage, error) {
 		}
 	}
 	res, err := m.modelsOnce(ctx)
+	if err != nil && isCertError(err) && m.repairCerts() != "" {
+		// A container rebuilt without ca-certificates cannot verify TLS: repair it and try once more.
+		m.Stop()
+		res, err = m.modelsOnce(ctx)
+	}
 	if err != nil && processGone(err) {
 		// Install / update / login stops the old process as it finishes: one fresh try is enough.
 		m.Stop()

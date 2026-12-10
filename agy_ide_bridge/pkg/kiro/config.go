@@ -45,6 +45,7 @@ func (m *Manager) SaveSettings(apiKey, container, bin string) error {
 	if container != "" {
 		c.Container = container
 		m.Container = container
+		m.invalidateCerts()
 	}
 	if bin != "" {
 		c.Bin = bin

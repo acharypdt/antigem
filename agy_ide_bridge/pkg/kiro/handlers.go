@@ -79,6 +79,7 @@ func (m *Manager) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"container":     m.Container,
 		"api_key_set":   m.APIKeySet(),
 		"termux_native": m.termuxNative(),
+		"certificates":  m.certsState(),
 		"logs":          m.recentLogs(20),
 	}
 	m.mu.Lock()
@@ -161,12 +162,11 @@ func (m *Manager) handleModels(w http.ResponseWriter, r *http.Request) {
 			msg = rpcErr.Message
 		}
 		lower := strings.ToLower(msg)
-		if strings.Contains(lower, "authentication required") || strings.Contains(lower, "not logged in") ||
+		if strings.Contains(lower, "/etc/ssl/certs") || strings.Contains(lower, "openssl certificates") {
+			msg = "Kiro could not verify HTTPS in its container (no CA certificates). Open Kiro → Account and run Install or Update once, then refresh."
+		} else if strings.Contains(lower, "authentication required") || strings.Contains(lower, "not logged in") ||
 			strings.Contains(lower, "not signed in") {
 			msg = "Kiro is not signed in. Open Settings → Kiro → Account and sign in, then refresh."
-		} else if logs := m.recentLogs(4); len(logs) > 0 {
-			// The phone's log is the only place the harness says why it died.
-			msg += " — " + strings.Join(logs, " | ")
 		}
 		if len(msg) > 900 {
 			msg = msg[:900]
