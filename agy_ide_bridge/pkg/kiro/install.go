@@ -73,37 +73,42 @@ func (m *Manager) currentJob() *installJob {
 	return m.job
 }
 
+// linuxTools makes the tools Kiro's installer needs available where the job runs. A fresh Ubuntu container has
+// neither curl nor unzip (the phone's copies are not the distribution's), and the installer stops with "Missing
+// required dependencies: unzip".
+const linuxTools = `set -e
+export PATH="$HOME/.local/bin:/root/.local/bin:/usr/local/bin:$PATH"
+if command -v apt-get >/dev/null 2>&1; then
+  missing=""
+  if [ -f /etc/os-release ] && [ -x /usr/bin/apt-get ]; then
+    # the Ubuntu container or chroot: install the distribution's own curl/unzip, not the phone's binaries
+    [ -x /usr/bin/curl ] || missing="$missing curl"
+    [ -x /usr/bin/unzip ] || missing="$missing unzip"
+    [ -s /etc/ssl/certs/ca-certificates.crt ] || missing="$missing ca-certificates"
+  else
+    command -v curl >/dev/null 2>&1 || missing="$missing curl"
+    command -v unzip >/dev/null 2>&1 || missing="$missing unzip"
+    [ -s "$PREFIX/etc/tls/cert.pem" ] || missing="$missing ca-certificates"
+  fi
+  if [ -n "$missing" ]; then
+    echo "installing:$missing"
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y $missing
+  fi
+fi`
+
 func (m *Manager) runJob(j *installJob) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	var script string
 	switch j.Kind {
 	case "install":
-		script = `set -e
-export PATH="$HOME/.local/bin:/root/.local/bin:/usr/local/bin:$PATH"
-if ! command -v curl >/dev/null 2>&1; then
-  if command -v apt-get >/dev/null 2>&1; then
-    apt-get update && apt-get install -y curl ca-certificates
-  else
-    echo "curl is not installed; install it and try again"
-    exit 1
-  fi
-fi
+		script = linuxTools + `
 curl -fsSL ` + installerURL + ` | bash`
 	case "update":
-		script = `set -e
-export PATH="$HOME/.local/bin:/root/.local/bin:/usr/local/bin:$PATH"
+		script = linuxTools + `
 if command -v kiro-cli >/dev/null 2>&1; then
   kiro-cli update
 else
-  if ! command -v curl >/dev/null 2>&1; then
-    if command -v apt-get >/dev/null 2>&1; then
-      apt-get update && apt-get install -y curl ca-certificates
-    else
-      echo "curl is not installed; install it and try again"
-      exit 1
-    fi
-  fi
   curl -fsSL ` + installerURL + ` | bash
 fi`
 	case "login":
