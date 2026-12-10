@@ -61,7 +61,10 @@ data class KiroCliJob(
     val kind: String = "",
     val running: Boolean = false,
     val exit_code: Int? = null,
-    val log: String = ""
+    val log: String = "",
+    /** The device-flow sign-in link and code `kiro-cli login --use-device-flow` printed, for a phone with no browser. */
+    val login_url: String = "",
+    val login_code: String = ""
 )
 
 @Serializable

@@ -1,5 +1,7 @@
 package ai.antigem.ui.kiro
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -42,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -103,6 +106,7 @@ fun KiroSettingsScreen(backend: KiroChatBackend, page: KiroSettingsPage = KiroSe
         return
     }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val state by backend.state.collectAsState()
     val status by backend.status.collectAsState()
     val job by backend.cliJob.collectAsState()
@@ -128,6 +132,10 @@ fun KiroSettingsScreen(backend: KiroChatBackend, page: KiroSettingsPage = KiroSe
         reload()
     }
     LaunchedEffect(jobRunning) { if (!jobRunning && job != null) backend.refreshStatus() }
+
+    fun open(url: String) = runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -211,6 +219,24 @@ fun KiroSettingsScreen(backend: KiroChatBackend, page: KiroSettingsPage = KiroSe
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)).padding(8.dp)
                 )
+                if (j.kind == "login" && (j.login_url.isNotBlank() || j.login_code.isNotBlank())) {
+                    Spacer(Modifier.height(8.dp))
+                    if (j.login_url.isNotBlank()) Button(
+                        onClick = { open(j.login_url) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = KiroAccent, contentColor = Color.White)
+                    ) { Text(L.kiro.settings.openSignInPage) }
+                    if (j.login_code.isNotBlank()) Text(
+                        L.kiro.settings.signInCodeIs(j.login_code),
+                        fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    Text(
+                        L.kiro.settings.deviceFlowHint,
+                        fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
             }
             Text(
                 L.kiro.settings.restartEndsRunningReplies,

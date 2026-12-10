@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +45,8 @@ func (j *installJob) logf(format string, a ...interface{}) {
 func (j *installJob) snapshot() map[string]interface{} {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return map[string]interface{}{"kind": j.Kind, "running": j.Running, "exit_code": j.ExitCode, "log": j.Log.String(), "started": j.Started}
+	url, code := loginHints(j.Log.String())
+	return map[string]interface{}{"kind": j.Kind, "running": j.Running, "exit_code": j.ExitCode, "log": j.Log.String(), "started": j.Started, "login_url": url, "login_code": code}
 }
 
 // startJob starts one install / update / login; a second one while it runs is refused.
@@ -107,7 +109,7 @@ fi`
 	case "login":
 		script = `set -e
 export PATH="$HOME/.local/bin:/root/.local/bin:/usr/local/bin:$PATH"
-kiro-cli login`
+kiro-cli login --use-device-flow`
 	default:
 		code := 1
 		j.mu.Lock()
@@ -119,9 +121,7 @@ kiro-cli login`
 
 	m.addLog(fmt.Sprintf("kiro %s: started", j.Kind))
 	code := 1
-	if j.Kind == "login" {
-		code = m.runScript(ctx, j, script)
-	} else if err := m.ensureContainer(ctx, j); err != nil {
+	if err := m.ensureContainer(ctx, j); err != nil {
 		// no container, no Kiro: say why instead of failing with "command not found" inside it
 		j.logf("%v", err)
 	} else {
@@ -131,13 +131,31 @@ kiro-cli login`
 	j.Running, j.ExitCode = false, &code
 	j.mu.Unlock()
 	j.logf("done (exit %d)", code)
+	// install/update replaced the binary and login changed who it is: the next chat starts a fresh process
+	m.Stop()
 	if j.Kind != "login" {
-		// the new binary replaces the old one: start fresh next time and ask its version again
-		m.Stop()
 		m.verMu.Lock()
 		m.verChecked = false
 		m.verMu.Unlock()
 	}
+}
+
+var (
+	ansiEscape = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
+	loginURL   = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	loginCode  = regexp.MustCompile(`(?i)code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})`)
+)
+
+// loginHints pulls the device-flow link and code out of the job log, so the app can offer the link on a phone where
+// the log box is small. An empty string means the log has not printed it (yet).
+func loginHints(log string) (url, code string) {
+	if m := loginURL.FindString(log); m != "" {
+		url = strings.TrimRight(m, ").,;]}")
+	}
+	if m := loginCode.FindStringSubmatch(log); len(m) == 2 {
+		code = m[1]
+	}
+	return url, code
 }
 
 // ensureContainer installs proot-distro and the container Kiro runs in when they are missing. It runs in the
@@ -222,7 +240,16 @@ func (m *Manager) streamScript(j *installJob, cmd *exec.Cmd, err error) int {
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
+		// Progress spinners rewrite one line with \r and colour it with escapes: keep the final state of the line,
+		// without the escape codes, so the job box shows readable text.
 		line := sc.Text()
+		if i := strings.LastIndexByte(line, '\r'); i >= 0 {
+			line = line[i+1:]
+		}
+		line = strings.TrimSpace(ansiEscape.ReplaceAllString(line, ""))
+		if line == "" {
+			continue
+		}
 		j.logf("%s", line)
 		m.addLog("["+j.Kind+"] " + line)
 	}
