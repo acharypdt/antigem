@@ -7880,7 +7880,7 @@
     "kiro.settings.kiroValue": "CLI {version}",
     "kiro.settings.runsInTheContainer": "in {container}",
     "kiro.settings.startsWhenNeeded": "starts when needed",
-    "kiro.settings.kiroIsNotInstalledHere": "Kiro is not installed here. Install it on this server, or set the Ubuntu container here and install it there.",
+    "kiro.settings.kiroIsNotInstalledHere": "Kiro is not installed yet. Tap Install: on a phone it goes into the Ubuntu container, which is set up for you.",
     "kiro.settings.termuxWarning": "Kiro's Linux build usually needs the Ubuntu container on a phone: it does not run in AntiGem's own environment.",
     "kiro.settings.installKiro": "Install Kiro",
     "kiro.settings.kiroRestarted": "Kiro restarted",

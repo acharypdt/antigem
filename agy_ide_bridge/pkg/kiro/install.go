@@ -5,6 +5,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -114,45 +117,15 @@ kiro-cli login`
 		return
 	}
 
-	cmd, err := m.shellCommand(ctx, script)
-	if err != nil {
-		j.logf("%v", err)
-		code := 1
-		j.mu.Lock()
-		j.Running, j.ExitCode = false, &code
-		j.mu.Unlock()
-		return
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		j.logf("%v", err)
-		code := 1
-		j.mu.Lock()
-		j.Running, j.ExitCode = false, &code
-		j.mu.Unlock()
-		return
-	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		j.logf("%v", err)
-		code := 1
-		j.mu.Lock()
-		j.Running, j.ExitCode = false, &code
-		j.mu.Unlock()
-		return
-	}
 	m.addLog(fmt.Sprintf("kiro %s: started", j.Kind))
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	for sc.Scan() {
-		line := sc.Text()
-		j.logf("%s", line)
-		m.addLog("["+j.Kind+"] " + line)
-	}
-	_ = cmd.Wait()
-	code := 0
-	if cmd.ProcessState != nil && !cmd.ProcessState.Success() {
-		code = cmd.ProcessState.ExitCode()
+	code := 1
+	if j.Kind == "login" {
+		code = m.runScript(ctx, j, script)
+	} else if err := m.ensureContainer(ctx, j); err != nil {
+		// no container, no Kiro: say why instead of failing with "command not found" inside it
+		j.logf("%v", err)
+	} else {
+		code = m.runScript(ctx, j, script)
 	}
 	j.mu.Lock()
 	j.Running, j.ExitCode = false, &code
@@ -165,6 +138,99 @@ kiro-cli login`
 		m.verChecked = false
 		m.verMu.Unlock()
 	}
+}
+
+// ensureContainer installs proot-distro and the container Kiro runs in when they are missing. It runs in the
+// bridge's own environment (a container cannot install itself) and logs every step, so the Install button on a phone
+// sets everything up. On a server, or when the container is already there, it does nothing.
+func (m *Manager) ensureContainer(ctx context.Context, j *installJob) error {
+	if m.Container == "" || !m.termuxNative() || m.containerInstalled() {
+		return nil
+	}
+	if _, err := m.prootDistro(); err != nil {
+		j.logf("proot-distro is not installed here: installing it")
+		script := `set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold proot-distro`
+		if code := m.runHostScript(ctx, j, script); code != 0 {
+			return fmt.Errorf("installing proot-distro failed (exit %d)", code)
+		}
+	}
+	pd, err := m.prootDistro()
+	if err != nil {
+		return err
+	}
+	if !m.containerInstalled() {
+		j.logf("the %s container is not installed: installing it (the first time it downloads Ubuntu, this takes a few minutes)", m.Container)
+		if code := m.runHostScript(ctx, j, shellQuote(pd)+" install "+shellQuote(m.Container)); code != 0 {
+			return fmt.Errorf("installing the %s container failed (exit %d)", m.Container, code)
+		}
+	}
+	if !m.containerInstalled() {
+		return fmt.Errorf("the %s container is still missing", m.Container)
+	}
+	return nil
+}
+
+// containerInstalled reports whether proot-distro has this container: the current layout first, then the older one
+// the Android tools check.
+func (m *Manager) containerInstalled() bool {
+	name := strings.TrimSpace(m.Container)
+	prefix := m.termuxPrefix()
+	if name == "" || prefix == "" {
+		return true
+	}
+	for _, root := range []string{
+		filepath.Join(prefix, "var/lib/proot-distro/installed-rootfs", name),
+		filepath.Join(prefix, "var/lib/proot-distro/containers", name, "rootfs"),
+	} {
+		if fi, err := os.Stat(filepath.Join(root, "usr", "bin")); err == nil && fi.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// runScript runs [script] where Kiro lives (the container when one is set) and streams its output into the job log.
+func (m *Manager) runScript(ctx context.Context, j *installJob, script string) int {
+	cmd, err := m.shellCommand(ctx, script)
+	return m.streamScript(j, cmd, err)
+}
+
+// runHostScript is [runScript] in the bridge's own environment.
+func (m *Manager) runHostScript(ctx context.Context, j *installJob, script string) int {
+	return m.streamScript(j, m.hostShellCommand(ctx, script), nil)
+}
+
+// streamScript copies the command's output into the job log and returns its exit status.
+func (m *Manager) streamScript(j *installJob, cmd *exec.Cmd, err error) int {
+	if err != nil {
+		j.logf("%v", err)
+		return 1
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		j.logf("%v", err)
+		return 1
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		j.logf("%v", err)
+		return 1
+	}
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		j.logf("%s", line)
+		m.addLog("["+j.Kind+"] " + line)
+	}
+	_ = cmd.Wait()
+	if cmd.ProcessState != nil && !cmd.ProcessState.Success() {
+		return cmd.ProcessState.ExitCode()
+	}
+	return 0
 }
 
 // handleInstall serves GET /cli/job and POST /cli/{install|update|login}.

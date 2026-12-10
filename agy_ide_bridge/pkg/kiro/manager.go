@@ -34,6 +34,10 @@ import (
 )
 
 const (
+	// defaultContainer is where Kiro runs on a phone when the app chose nothing: its Linux build needs a glibc newer
+	// than Android has, so it runs in the proot-distro Ubuntu container the Android tools and REA also use.
+	defaultContainer = "ubuntu"
+
 	// startTimeout: how long a cold `kiro-cli acp` may take to answer `initialize` on a phone (Node/Bun start-up plus
 	// the login check).
 	startTimeout = 60 * time.Second
@@ -164,7 +168,7 @@ func NewManager(homeDir, workspaceDir, binPath string) *Manager {
 	if binPath == "" {
 		binPath = c.Bin
 	}
-	return &Manager{
+	m := &Manager{
 		HomeDir:      homeDir,
 		WorkspaceDir: workspaceDir,
 		BinPath:      binPath,
@@ -173,6 +177,12 @@ func NewManager(homeDir, workspaceDir, binPath string) *Manager {
 		pending:      make(map[string]*PendingRequest),
 		pendingIDs:   make(map[string]string),
 	}
+	// In a phone's own environment Kiro's Linux build cannot start, so that is the default there; in the Ubuntu
+	// chroot (or on a server) /etc/os-release exists and Kiro runs directly.
+	if m.Container == "" && m.termuxNative() {
+		m.Container = defaultContainer
+	}
+	return m
 }
 
 // --- environment -------------------------------------------------------------------------------
@@ -291,20 +301,27 @@ func (m *Manager) execCommand(ctx context.Context, args ...string) (*exec.Cmd, e
 
 // shellCommand runs a shell line where Kiro lives (for install and diagnostics), container aware.
 func (m *Manager) shellCommand(ctx context.Context, script string) (*exec.Cmd, error) {
-	var cmd *exec.Cmd
-	if m.Container != "" {
-		pd, err := m.prootDistro()
-		if err != nil {
-			return nil, err
-		}
-		cmd = exec.CommandContext(ctx, pd, "login", m.Container, "--bind", m.HomeDir+":"+m.HomeDir, "--",
-			"/bin/sh", "-lc", script)
-	} else {
-		cmd = exec.CommandContext(ctx, "/bin/sh", "-lc", script)
+	if m.Container == "" {
+		return m.hostShellCommand(ctx, script), nil
 	}
+	pd, err := m.prootDistro()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, pd, "login", m.Container, "--bind", m.HomeDir+":"+m.HomeDir, "--",
+		"/bin/sh", "-lc", script)
 	cmd.Dir = m.workDir()
 	cmd.Env = m.envWithTmp()
 	return cmd, nil
+}
+
+// hostShellCommand runs a shell line in the bridge's own environment: installing proot-distro and the container
+// itself happens there, never inside the container.
+func (m *Manager) hostShellCommand(ctx context.Context, script string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-lc", script)
+	cmd.Dir = m.workDir()
+	cmd.Env = m.envWithTmp()
+	return cmd
 }
 
 // Installed reports whether the Kiro CLI can be started here, and its version (cached for a minute).
@@ -334,7 +351,11 @@ func (m *Manager) Installed() (bool, string) {
 
 func (m *Manager) Binary() string {
 	if m.Container != "" {
-		return strings.TrimSpace(m.BinPath)
+		// nothing custom: the container's own copy, found on its PATH
+		if b := strings.TrimSpace(m.BinPath); b != "" {
+			return b
+		}
+		return "kiro-cli"
 	}
 	if m.BinPath != "" {
 		return m.BinPath
